@@ -1,5 +1,7 @@
 """Fortune Hub: HTTP mini app + Telegram long polling. Python 3.11, stdlib only."""
 import json
+import gzip
+from functools import lru_cache
 import logging
 import os
 from pathlib import Path
@@ -17,6 +19,11 @@ TOKEN = os.getenv('BOT_TOKEN') or os.getenv('TELEGRAM_BOT_TOKEN') or os.getenv('
 PORT = int(os.getenv('PORT', '3000'))
 # Flat repository layout; legacy folder is supported for older deployments.
 HTML_PATH = next((p for p in (BASE / 'index.html', BASE / 'public' / 'index.html') if p.is_file()), BASE / 'index.html')
+
+@lru_cache(maxsize=8)
+def static_bytes(name,mtime_ns,compressed=False):
+    data=(BASE/name).read_bytes()
+    return gzip.compress(data,compresslevel=5,mtime=0) if compressed else data
 
 def read_page():
     data = HTML_PATH.read_bytes()
@@ -43,6 +50,7 @@ import time
 from urllib.parse import parse_qsl, urlencode
 from threading import Lock
 import steam_monitor
+import storage
 
 DATA = Path(os.getenv('DATA_DIR', str(BASE / 'data')))
 DB = DATA / 'fortune-v4.sqlite3'
@@ -53,7 +61,9 @@ STEAM_REQUESTS = []
 def auth_user(raw):
     if not TOKEN or not isinstance(raw, str) or len(raw)>16000:
         raise ValueError('Открой приложение внутри Telegram')
-    fields = dict(parse_qsl(raw, keep_blank_values=True))
+    pairs = parse_qsl(raw, keep_blank_values=True, max_num_fields=100)
+    fields = dict(pairs)
+    if len(fields)!=len(pairs):raise ValueError('Повторяющиеся поля подписи')
     signature = fields.pop('hash', '')
     check = '\n'.join(f'{k}={v}' for k,v in sorted(fields.items()))
     secret = hmac.new(b'WebAppData', TOKEN.encode(), hashlib.sha256).digest()
@@ -62,44 +72,20 @@ def auth_user(raw):
     if not -60 <= time.time()-int(fields.get('auth_date','0')) <= 86400:
         raise ValueError('Сессия истекла, открой Mini App заново')
     uid = json.loads(fields['user'])['id']
-    if not isinstance(uid,int) or uid<=0: raise ValueError('Некорректный пользователь')
+    if type(uid) is not int or uid<=0: raise ValueError('Некорректный пользователь')
     return str(uid)
 
 def db_open():
-    DATA.mkdir(parents=True, exist_ok=True)
-    conn=sqlite3.connect(DB, timeout=15)
-    conn.execute('CREATE TABLE IF NOT EXISTS states (uid TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)')
-    conn.execute('CREATE TABLE IF NOT EXISTS backups (uid TEXT, rev INTEGER, state TEXT, PRIMARY KEY(uid,rev))')
-    return conn
+    return storage.connect(DB)
 
 def sync_action(uid, req):
     conn=db_open()
-    try:
-        if req.get('action')=='get':
-            row=conn.execute('SELECT rev,state FROM states WHERE uid=?',(uid,)).fetchone()
-            return 200, {'ok':True,'rev':row[0] if row else 0,'state':json.loads(row[1]) if row else None}
-        if req.get('action')=='backup':
-            row=conn.execute('SELECT rev,state FROM backups WHERE uid=? ORDER BY rev DESC LIMIT 1',(uid,)).fetchone()
-            return 200, {'ok':True,'rev':row[0] if row else 0,'state':json.loads(row[1]) if row else None}
-        if req.get('action')!='put': return 400, {'ok':False,'error':'Неизвестная операция'}
-        state=req.get('state')
-        if not isinstance(state,dict) or not isinstance(state.get('categories'),dict) or not isinstance(state.get('ratings'),list): return 400, {'ok':False,'error':'Некорректная копия'}
-        raw=json.dumps(state,ensure_ascii=False,separators=(',',':'))
-        if len(raw.encode())>2_000_000: return 413, {'ok':False,'error':'Копия слишком большая (2 МБ). Экспортируй данные.'}
-        conn.execute('BEGIN IMMEDIATE')
-        row=conn.execute('SELECT rev,state FROM states WHERE uid=?',(uid,)).fetchone()
-        rev=row[0] if row else 0
-        if req.get('rev')!=rev: return 409, {'ok':False,'error':'Конфликт версий: другая копия уже записана'}
-        if row:
-            conn.execute('INSERT OR REPLACE INTO backups VALUES(?,?,?)',(uid,rev,row[1]))
-            conn.execute('DELETE FROM backups WHERE uid=? AND rev NOT IN (SELECT rev FROM backups WHERE uid=? ORDER BY rev DESC LIMIT 3)',(uid,uid))
-        conn.execute('INSERT OR REPLACE INTO states VALUES(?,?,?)',(uid,rev+1,raw));conn.commit()
-        return 200, {'ok':True,'rev':rev+1}
-    finally: conn.close()
+    try:return storage.sync(conn,uid,req,TOKEN)
+    finally:conn.close()
 
 def steam_call(path, **params):
     url='https://api.steampowered.com/'+path+'?'+urlencode(params)
-    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.0'}),timeout=10) as r: return json.load(r)
+    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.2'}),timeout=10) as r: return json.load(r)
 
 def steam_action(uid,req):
     key=os.getenv('STEAM_API_KEY','').strip(); sid=os.getenv('STEAM_ID64','').strip(); owner=os.getenv('STEAM_OWNER_ID','').strip()
@@ -125,25 +111,31 @@ def steam_action(uid,req):
         player=data.get('playerstats',{}); ach=player.get('achievements')
         if player.get('success') and isinstance(ach,list):
             total=len(ach);earned=sum(x.get('achieved')==1 for x in ach)
-            details=[{'key':str(x.get('apiname',''))[:150],'name':str(x.get('name') or x.get('apiname',''))[:180],'done':x.get('achieved')==1} for x in ach[:1000]]
+            details=[{'key':str(x.get('apiname',''))[:150],'name':str(x.get('name') or x.get('apiname',''))[:180],'done':x.get('achieved')==1,'unlocktime':int(x.get('unlocktime') or 0)} for x in ach[:1000]]
     except Exception: pass
     if hours is None and total is None: return 502,{'ok':False,'error':'Steam не вернул статистику. Проверь AppID, ключ и публичность сведений об играх.'}
     result={'ok':True,'hours':hours,'total':total,'earned':earned,'achievements':details}
+    c=db_open()
+    try:
+        c.execute('BEGIN IMMEDIATE');storage.record_steam(c,owner+':'+sid,app,result,int(now*1000));c.commit()
+    finally:c.close()
     with STEAM_LOCK:
         if len(STEAM_CACHE)>500: STEAM_CACHE.clear()
         STEAM_CACHE[app]=(now,result)
     return 200,result
 
 class Handler(BaseHTTPRequestHandler):
+    timeout=30
     def do_POST(self):
         path=urlsplit(self.path).path
         if path not in ('/api/sync','/api/steam','/api/steam-monitor'):
             self.send_error(404);return
         try:
             length=int(self.headers.get('Content-Length','0'))
-            if not 0<length<=2_100_000:
+            if not 0<length<=12_100_000:
                 self.reply_json(413,{'ok':False,'error':'Слишком большой запрос'});return
             req=json.loads(self.rfile.read(length))
+            if not isinstance(req,dict):raise ValueError('invalid JSON')
             uid=auth_user(req.get('initData'))
         except Exception:
             self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
@@ -161,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.serve(True)
     def serve(self, head):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path);path=url.path;compressed=False
         if path in ('/', '/index.html'):
             try:
                 data = read_page()
@@ -170,10 +162,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(503, 'Mini App HTML unavailable; check index.html')
                 return
             kind = 'text/html; charset=utf-8'
+        elif path in ('/app.js','/app.css','/foundation.js'):
+            file=BASE/path[1:];compressed='gzip' in self.headers.get('Accept-Encoding','').lower()
+            data=static_bytes(path[1:],file.stat().st_mtime_ns,compressed)
+            kind='text/css; charset=utf-8' if path.endswith('.css') else 'text/javascript; charset=utf-8'
+        elif storage.REF.fullmatch(path):
+            c=db_open()
+            try:row=c.execute('SELECT mime,data FROM f42_media WHERE token=?',(path[7:],)).fetchone()
+            finally:c.close()
+            if not row:self.send_error(404);return
+            kind,data=row
         elif path == '/health':
             try:
                 read_page()
-            except (OSError, ValueError):
+                for name in ('app.js','app.css','foundation.js'):
+                    if not (BASE/name).stat().st_size:raise ValueError(name)
+                c=db_open()
+                try:c.execute('SELECT 1 FROM f42_users LIMIT 1').fetchone()
+                finally:c.close()
+            except (OSError, ValueError,sqlite3.Error):
                 self.send_error(503, 'Mini App HTML unavailable')
                 return
             data, kind = b'ok\n', 'text/plain; charset=utf-8'
@@ -183,7 +190,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js') and url.query=='v=42' else 'no-store')
+        if path in ('/app.js','/app.css','/foundation.js'):self.send_header('Vary','Accept-Encoding')
+        if compressed:self.send_header('Content-Encoding','gzip')
+        self.send_header('Referrer-Policy','no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.end_headers()
         if not head:
@@ -244,14 +254,35 @@ def poll():
             log.warning('%s; retrying', exc)
             sleep(5)
 
+def backup_loop():
+    while True:
+        try:storage.daily_backup(DB)
+        except Exception as exc:log.warning('Database backup failed: %s',type(exc).__name__)
+        sleep(1800)
+
 def main():
     try:
         page = read_page()
+        for name in ('app.js','app.css','foundation.js'):
+            if not (BASE/name).stat().st_size:raise ValueError(name+' is empty')
     except (OSError, ValueError) as exc:
         raise SystemExit(f'Mini App HTML missing or invalid: {HTML_PATH}: {exc}. Upload index.html next to main.py and rebuild.') from None
     log.info('Mini App HTML ready: %s (%d bytes)', HTML_PATH, len(page))
+    storage.initialize(DB)
+    # Migrate existing users before serving or starting monitor. Failure leaves legacy rows intact.
+    if TOKEN:
+        c=db_open()
+        try:
+            for (uid,) in c.execute('SELECT uid FROM states').fetchall():
+                try:
+                    c.execute('BEGIN IMMEDIATE');storage.migrate(c,uid,TOKEN);c.commit()
+                except Exception as exc:
+                    c.rollback();log.error('Migration blocked for one collection: %s; legacy data retained',type(exc).__name__)
+        finally:c.close()
+    log.info('Foundation storage ready (schema 42)')
     server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
     log.info('HTTP listening on 0.0.0.0:%s', PORT)
+    Thread(target=backup_loop, daemon=True).start()
     Thread(target=poll, daemon=True).start()
     Thread(target=steam_monitor.loop, args=(db_open,steam_call,telegram), daemon=True).start()
     server.serve_forever()

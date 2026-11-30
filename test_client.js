@@ -1,0 +1,8 @@
+// Run locally with Node 18+: node test_client.js
+const assert=require('node:assert/strict');const fs=require('node:fs');const vm=require('node:vm');
+const map=new Map();const localStorage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
+const ref='/media/'+'a'.repeat(64),data='data:image/png;base64,AAAA';let calls=0;
+class Reader {readAsDataURL(blob){this.result=data;this.onload()}}
+const context={window:{},localStorage,fetch:async url=>{assert.equal(url,ref);calls++;return {ok:true,blob:async()=>({type:'image/png'})}},FileReader:Reader,AbortSignal,Map,Promise,Error};vm.createContext(context);vm.runInContext(fs.readFileSync(__dirname+'/foundation.js','utf8'),context);
+const F=context.window.FHFoundation;
+(async()=>{assert.equal(F.validPoster(ref),true);assert.equal(F.validPoster('javascript:alert(1)'),false);assert.equal(F.validPoster('data:image/svg+xml;base64,AAAA'),false);assert.equal(F.validPoster('https://elsewhere.test/'),false);await F.write('x','hello');assert.equal(await F.read('x'),'hello');const s={ratings:[{poster:ref,name:'A'},{poster:ref,name:'B'}]};const p=await F.portable(s);assert.equal(p.ratings[0].poster,data);assert.equal(p.ratings[1].poster,data);assert.equal(calls,1);assert.equal(s.ratings[0].poster,ref);let uploaded=0;const next=await F.storePosters(p,async v=>{assert.equal(v,data);uploaded++;return ref});assert.equal(next.ratings[1].poster,ref);assert.equal(uploaded,1);console.log('Client helper tests passed (validation, local cache, portable backup, deduplication)')})().catch(e=>{console.error(e);process.exit(1)})

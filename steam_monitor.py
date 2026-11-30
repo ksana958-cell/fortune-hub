@@ -1,5 +1,6 @@
 """Persistent daily Steam checks and weekly owner-only Telegram reports."""
 import json, os, re, time, unicodedata, logging
+import storage
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 
@@ -45,9 +46,8 @@ def setmeta(c,account,m):
     c.execute('INSERT OR REPLACE INTO monitor_meta VALUES(?,?)',(account,json.dumps(m,ensure_ascii=False)))
 
 def items_for(c,owner):
-    row=c.execute('SELECT state FROM states WHERE uid=?',(owner,)).fetchone()
-    if not row:return None
-    return json.loads(row[0]).get('categories',{}).get('games',{}).get('items',[])
+    _,state=storage.read_state(c,owner)
+    return state['categories']['games']['items'] if state is not None else None
 
 def choose(item,owned):
     g=item.get('game') or {}; app=str(g.get('appId') or '')
@@ -80,7 +80,7 @@ def get_status(db_open,uid):
 def scan(db_open,steam_call,now,cfg,pause=time.sleep):
     key,sid,owner=cfg; account=owner+':'+sid; day=datetime.fromtimestamp(now,MSK).date().isoformat()
     c=db_open(); tables(c)
-    try: items=items_for(c,owner); m=meta(c,account)
+    try: c.execute('BEGIN');items=items_for(c,owner); m=meta(c,account)
     finally:c.close()
     if items is None:
         # Do not initialize a blank collection or mark today completed before first synced state.
@@ -103,34 +103,27 @@ def scan(db_open,steam_call,now,cfg,pause=time.sleep):
             player=steam_call('ISteamUserStats/GetPlayerAchievements/v1/',key=key,steamid=sid,appid=app,l='russian').get('playerstats',{})
             ach=player.get('achievements')
             if not player.get('success') or not isinstance(ach,list):raise ValueError('achievements unavailable')
-            details=[{'key':str(x.get('apiname',''))[:150],'name':str(x.get('name') or x.get('apiname',''))[:180],'done':x.get('achieved')==1} for x in ach if x.get('apiname')]
+            details=[{'key':str(x.get('apiname',''))[:150],'name':str(x.get('name') or x.get('apiname',''))[:180],'done':x.get('achieved')==1,'unlocktime':int(x.get('unlocktime') or 0)} for x in ach if x.get('apiname')]
             results[app]={'status':'ok' if details else 'no_achievements','hours':hours,'achievements':details,'total':len(details),'earned':sum(x['done'] for x in details)}
         except Exception:
             results[app]={'status':'hours_only','hours':hours}
         pause(.15)
-    # Persist observations and merge only Steam fields into latest state under one transaction.
+    # Monitor writes only its own tables, never the user revision.
     c=db_open();tables(c)
     try:
-        c.execute('BEGIN IMMEDIATE'); row=c.execute('SELECT rev,state FROM states WHERE uid=?',(owner,)).fetchone()
-        current=json.loads(row[1]) if row else None
-        live=current.get('categories',{}).get('games',{}).get('items',[]) if current else []
+        c.execute('BEGIN IMMEDIATE'); _,current=storage.read_state(c,owner)
+        live=current['categories']['games']['items'] if current else []
         live_by_id={str(x.get('id','')):x for x in live if isinstance(x,dict)}
-        title_by_app={}; changes=0; changed=False
+        title_by_app={}; changes=0
         for ident,title,app in targets:
             if not app:continue
             r=results[app]; statuses.append({'name':title,'appid':app,**{k:v for k,v in r.items() if k!='achievements'}})
             item=live_by_id.get(ident)
             if not item or choose(item,owned)!=app:continue
             title_by_app.setdefault(app,title)
-            g=item.get('game')
-            if not isinstance(g,dict):g={};item['game']=g
-            before=dict(g)
-            if not g.get('appId'):g['appId']=app
-            if 'hours' in r:g['hours']=r['hours']
-            if r['status']=='ok':
-                g.update(total=r['total'],earned=r['earned'],achievements=r['achievements'][:1000])
-                if any(g.get(k)!=before.get(k) for k in ('appId','hours','total','earned','achievements')) or not g.get('steamAt'):g['steamAt']=now*1000
-            changed|=g!=before
+            if not (item.get('game') or {}).get('appId') and lib_ok and app in owned:
+                c.execute('INSERT OR REPLACE INTO f42_links VALUES(?,?,?,?)',(account,ident,item['name'],app))
+            if 'hours' in r:storage.record_steam(c,account,app,r,now*1000)
         for app,r in results.items():
             if r['status']!='ok' or app not in title_by_app:continue
             old=c.execute('SELECT snapshot FROM monitor_apps WHERE account=? AND app=?',(account,app)).fetchone()
@@ -139,18 +132,20 @@ def scan(db_open,steam_call,now,cfg,pause=time.sleep):
                 if not ach['done']:continue
                 seen=now if old and ach['key'] not in oldkeys else 0
                 cur=c.execute('INSERT OR IGNORE INTO monitor_events VALUES(?,?,?,?,?,?)',(account,app,ach['key'],title_by_app[app],ach['name'],seen))
-                if seen and cur.rowcount:changes+=1
+                if seen and cur.rowcount:
+                    changes+=1;storage.event(c,owner,'steam_achievement','games',None,{'appid':app,'name':title_by_app[app],'achievement':ach['name'],'key':ach['key'],'unlocktime':ach.get('unlocktime',0)})
             c.execute('INSERT OR REPLACE INTO monitor_apps VALUES(?,?,?)',(account,app,json.dumps(r,ensure_ascii=False)))
-        save_error=''
-        if changed and row:
-            raw=json.dumps(current,ensure_ascii=False,separators=(',',':'))
-            if len(raw.encode())<=2_000_000:
-                rev=row[0];c.execute('INSERT OR REPLACE INTO backups VALUES(?,?,?)',(owner,rev,row[1]));c.execute('DELETE FROM backups WHERE uid=? AND rev NOT IN (SELECT rev FROM backups WHERE uid=? ORDER BY rev DESC LIMIT 3)',(owner,owner));c.execute('UPDATE states SET rev=?,state=? WHERE uid=?',(rev+1,raw,owner))
-            else:
-                save_error='Коллекция превысила 2 МБ: результаты проверок сохранены, но карточки не обновлены.'
-                LOG.warning('Steam monitor: state exceeds 2 MB; observations saved separately')
         stat={'time':now,'checked':len(results),'ok_count':sum(r['status']=='ok' for r in results.values()),'hours_only':sum(r['status'] in ('hours_only','no_achievements') for r in results.values()),'unavailable':sum(r['status'] in ('error','not_visible') for r in results.values()),'unlinked':sum(not a for _,_,a in targets),'new':changes,'library_ok':lib_ok}
-        m=meta(c,account);m.update(last=now,next=next_daily(now),items=statuses,error=save_error or ('' if lib_ok else 'Steam не вернул библиотеку. Проверь ключ и приватность.'))
+        m=meta(c,account)
+        prior=c.execute('SELECT payload FROM monitor_runs WHERE account=? AND day=?',(account,day)).fetchone()
+        prior=json.loads(prior[0]) if prior else {}
+        stat['attempts']=prior.get('attempts',0)+1
+        stat['new']+=prior.get('new',0)
+        # Bounded retries: 20 min and 60 min, then next scheduled day. Do not retry mere not_visible.
+        failed=not lib_ok or any(r['status'] in ('error','hours_only') for r in results.values())
+        next_at=next_daily(now)
+        if failed and stat['attempts']<3:next_at=min(next_at,now+(1200 if stat['attempts']==1 else 3600))
+        m.update(last=now,next=next_at,items=statuses,error=('Steam не вернул библиотеку. Проверь ключ и приватность.' if not lib_ok else 'Часть достижений недоступна; возможна повторная проверка.' if failed else ''))
         if not m.get('report_due'):m['report_due']=first_weekly(now);m['report_since']=now
         setmeta(c,account,m);c.execute('INSERT OR REPLACE INTO monitor_runs VALUES(?,?,?)',(account,day,json.dumps(stat)))
         c.execute('DELETE FROM monitor_runs WHERE account=? AND day NOT IN (SELECT day FROM monitor_runs WHERE account=? ORDER BY day DESC LIMIT 90)',(account,account));c.commit()
@@ -169,7 +164,7 @@ def send_report(db_open,telegram,now,cfg):
         runs=[json.loads(r[0]) for r in c.execute('SELECT payload FROM monitor_runs WHERE account=? AND day>=? AND day<=?',(account,start_day,end_day))]
         runs=[r for r in runs if since<r.get('time',0)<=now]
         total=sum(n for _,n in rows); latest=m.get('items',[]); unique={x['appid']:x for x in latest if x.get('appid')}; good=sum(x['status']=='ok' for x in unique.values()); partial=sum(x['status'] in ('hours_only','no_achievements') for x in unique.values()); missed=sum(x['status'] in ('error','not_visible') for x in unique.values()); unlinked=sum(not x.get('appid') for x in latest)
-        lines=['🏆 Fortune Hub · отчёт Steam',f'Проверок: {len(runs)} · новых достижений: +{total}',f'Последняя проверка: {good} игр с достижениями, {partial} только часы, {missed} недоступно.' ]
+        lines=['🏆 Fortune Hub · отчёт Steam',f'Дней с проверками: {len(runs)} · новых достижений: +{total}',f'Последняя проверка: {good} игр с достижениями, {partial} только часы, {missed} недоступно.' ]
         if unlinked:lines.append(f'Без AppID: {unlinked}.')
         if rows:
             lines.extend(f'• {title}: +{n}' for title,n in rows[:8])

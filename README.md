@@ -1,3 +1,37 @@
+# Fortune Hub 4.3.1 — Anime Chronicles
+
+## Upgrade from 4.3 (BotHost)
+
+1. Export a JSON backup from the old Mini App and create/download a complete database backup on BotHost. Close the app on all devices.
+2. Replace the repository's files with this archive's root files. Keep the existing BotHost variables, Dockerfile mode, port and domain; never delete `/app/data`. Rebuild from Git. No pip dependencies were added.
+3. Open the updated app via Telegram, wait for the cloud status, and go to **Библиотека → Аниме → Anixart Sync**. Only the owner identified by `STEAM_OWNER_ID` (or `ANIXART_OWNER_ID` if explicitly configured) can access imports. This is a numeric Telegram user ID, not an Anixart ID.
+4. Enter your Anixart numeric profile ID, select a wheel mode (manual by default), choose the original UTF-8 Anixart CSV file and press **Приватно импортировать CSV**. Export all lists and all extra columns from Anixart. Do not upload the CSV to GitHub. No personal export, profile ID, secrets, or real database is included in this archive.
+5. Reopen the dialog to see counts and the Anime Watch log. The library filters include each imported status, ratings, favorites and missing remote items. Re-import fresh CSVs when needed.
+
+## Data model and safe import
+
+- Import uses existing collection IDs plus an exact normalized Russian/original title pair fingerprint until a remote release ID is known. A unique unlinked manual title can be matched; ambiguity is kept separate (including different seasons). Distinct titles with the same Russian name are not collapsed. A previously linked remote ID remains stable if the title changes. No fuzzy matching or automatic rating-to-tier conversion.
+- Four malformed quoting cases in the supplied export were recovered, and legitimate multi-line fields preserved. Invalid/unknown rows, duplicate identical title pairs or oversized exports cause an atomic rejection; the user can correct the input and retry. Max CSV 4 MB, max anime collection 5000; existing overall state limit still applies.
+- Existing tier lists, notes, manual episodes, game/Steam data, catalog IDs and archive flags are preserved. Imported statuses/ratings/favorites are tagged separately. No episode counts, dates watched, or badges are invented. The first successful import is a baseline rather than a batch of new achievements. Re-import does not duplicate records. Records absent from a CSV are not deleted (the export could be partial). Records absent from a complete API snapshot are flagged, not deleted.
+- Modes: manual keeps existing eligible selections; new automatically includes newly imported planned titles after the baseline; all includes eligible planned titles on the next import/sync. Non-planned Anixart items are excluded. Archived items are excluded. Mode changes alone do not automatically add/remove previous choices until an import; manual selection is still available.
+- Source metadata belongs in `item.anixart`; existing `library.meta`, `watch`, and tier list remain independent. Two additive SQLite tables hold settings and up to 300 recent runs. Uses existing revision checks, transactional write, previous revision backups and server-side validation. Old protocol 43 clients cannot write after upgrade; reload all clients. Existing activity journal remains available.
+- Startup saves `fortune-before-4.3.1.sqlite3` if absent. For rollback: stop the bot; save the current DB and any WAL/SHM separately; restore the pre-upgrade backup to the original database path (see earlier README), then redeploy previous source. Do not mix the restored DB with stale WAL/SHM. Changes made after the backup will not exist in that snapshot; export a fresh collection first if possible. No destructive downgrade migration is included.
+
+## Optional Anixart public API (experimental, disabled by default)
+
+CSV import does NOT depend on external Anixart API. No official supported third-party API agreement was established. The optional adapter uses the documented-by-community public interface; direct DNS resolution failed in the development environment, so live data access, rate limits, permissions and endpoint semantics remain unverified. Only enable after obtaining permission to use this interface and verifying its behavior on BotHost. No passwords, tokens, cookies, or writes to Anixart are needed.
+
+Set `ANIXART_PUBLIC_SYNC=1` on BotHost only if permitted. In Anixart Sync save the profile ID, leave automatic sync off initially, run **Диагностика API**, then **Обновить журнал**. It queues a background probe of profile, lists, ratings and badge endpoints; diagnostic messages report accessible response fields or network/HTTP failures. A JSON response alone does not establish a correct schema or permissions. After the diagnostics confirm list access, request a manual sync, verify list counts and statuses against the export; only then check automatic sync. It attempts a snapshot every six hours, with bounded pagination, pacing, profile ID validation, stable counts, no redirects and no deletion on failure. The default map follows the newer community SDK: 1 watching, 2 planned, 3 completed, 4 paused, 5 dropped. An older wrapper used a different map. Do not change `ANIXART_LIST_MAP` unless the actual service mapping is verified. Errors are recorded and the next attempt is scheduled after six hours. No retries to bypass access controls.
+
+Automatic ratings, favorites, exact viewed episodes and achievement import are not implemented: ratings/favorites are available through repeat CSV; badge/ratings endpoints are probed only. Public favorites are private according to Anixart help. API sync has not been verified against a real account. If it is unavailable, keep using CSV. The weekly Telegram Steam report gains an Anixart section for the same owner if Steam is configured; retains existing schedule. It distinguishes baseline import from later updates, counts successful API checks, errors, CSV imports and changes. No separate messages are sent. Reports depend on a working bot and existing Steam Watch configuration; no standalone report if Steam isn't configured.
+
+## Tests
+
+`python -m unittest discover -v` (110 tests passed in development; includes inherited tests, new CSV/merge/mode/API-mock and signed local HTTP tests). `node test_client.js`, `node test_hall_client.js`, `node test_library43.js`, `node test_anime431.js` (4 client helper suites passed). JavaScript syntax checked with `node --check`. Actual supplied CSV tested privately in temporary SQLite: 931 records, 61 rated, 19 favorites, 4 repairs; re-import zero additions/changes, revision unchanged. This test file is not bundled. Browser navigation blocked by environment policy, so no successful browser end-to-end test for this release. Real Telegram, BotHost Docker deployment, actual Steam/Anixart requests and notification delivery remain untested. Existing Steam Hall of Fame discrepancy is not fixed by this release.
+
+---
+
+# Previous 4.3 documentation (retained for other features)
 # Fortune Hub 4.3 — The Great Library
 
 Обновление с 4.2.4. Python 3.11, стандартная библиотека, SQLite, Telegram Mini App. Архитектура и три темы Minecraft сохранены. Серверный порт 3000, приложение и бот работают в одном контейнере.

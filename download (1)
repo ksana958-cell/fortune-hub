@@ -3,3 +3,6 @@
 __pycache__/
 *.pyc
 data/
+
+Anixart_Bookmarks*.csv
+*.sqlite3*

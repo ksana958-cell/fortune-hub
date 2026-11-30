@@ -110,7 +110,7 @@ def normalize(c,uid,state,secret):
     for cat in CATS:
         a=result['categories'].get(cat)
         if not isinstance(a,dict) or not isinstance(a.get('items'),list) or not isinstance(a.get('history'),list):raise Invalid('Некорректный список '+cat)
-        if len(a['items'])>1000 or len(a['history'])>200:raise Quota('Слишком много элементов в '+cat)
+        if len(a['items'])>(5000 if cat=='anime' else 1000) or len(a['history'])>200:raise Quota('Слишком много элементов в '+cat)
         if not isinstance(a.get('settings',{}),dict) or any(not isinstance(h,dict) for h in a['history']):raise Invalid('Некорректные настройки или история')
         seen=set()
         for item in a['items']:
@@ -121,6 +121,15 @@ def normalize(c,uid,state,secret):
                 if not isinstance(lib,dict) or not isinstance(lib.get('meta',{}),dict) or len(dump(lib).encode())>60000:raise Invalid('Некорректные метаданные библиотеки')
                 for flag in ('wheel','favorite','archived'):
                     if flag in lib and type(lib[flag]) is not bool:raise Invalid('Некорректный статус библиотеки')
+            ax=item.get('anixart')
+            if ax is not None:
+                if cat!='anime' or not isinstance(ax,dict) or not re.fullmatch(r'[a-f0-9]{64}',str(ax.get('key',''))) or ax.get('status') not in ('planned','watching','completed','paused','dropped','none'):raise Invalid('Некорректная запись Anixart')
+                if any(not isinstance(ax.get(k,''),str) or len(ax.get(k,''))>n for k,n in [('original',500),('aliases',10000),('external_id',30)]):raise Invalid('Некорректные поля Anixart')
+                if ax.get('external_id') and not ax['external_id'].isdigit():raise Invalid('Некорректный ID Anixart')
+                if ax.get('rating') is not None and (type(ax['rating']) is not int or not 1<=ax['rating']<=5):raise Invalid('Некорректная оценка Anixart')
+                if any(k in ax and type(ax[k]) is not bool for k in ('favorite','missing')):raise Invalid('Некорректный статус Anixart')
+                prior=ax.get('prior_keys',[])
+                if not isinstance(prior,list) or len(prior)>20 or any(not isinstance(k,str) or not re.fullmatch(r'[a-f0-9]{64}',k) for k in prior):raise Invalid('Некорректная история идентификаторов Anixart')
             if item.get('game') is not None and not isinstance(item['game'],dict):raise Invalid('Некорректный игровой прогресс')
             if item.get('watch') is not None:
                 w=item['watch']
@@ -171,6 +180,8 @@ def duplicate_catalog_keys(state):
             if isinstance(source,str) and source!='manual' and isinstance(ident,str) and ident:keys.append((cat,source,ident))
             app=(item.get('game') or {}).get('appId') if cat=='games' else None
             if app and isinstance(app,(str,int)):keys.append((cat,'steam',str(app)))
+            ax=item.get('anixart') or {}
+            if cat=='anime' and ax.get('external_id'):keys.append((cat,'anixart',ax['external_id']))
             for k in set(keys):
                 if k in seen:dupes.add(k)
                 seen.add(k)
@@ -341,7 +352,7 @@ def inline_media(c,uid,state):
 
 def sync(c,uid,req,secret):
     action=req.get('action')
-    if req.get('protocol') not in (42,43):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
+    if req.get('protocol') not in (42,43,431):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
     existing=c.execute('SELECT 1 FROM f42_users WHERE uid=?',(uid,)).fetchone()
     c.execute('BEGIN' if existing and action in ('get','activity','backup') else 'BEGIN IMMEDIATE')
     try:
@@ -360,7 +371,7 @@ def sync(c,uid,req,secret):
                 c.commit();return 409,{'ok':False,'error':'Конфликт версий: другая копия уже записана'}
             # Validate entire write before replacing anything.
             s=normalize(c,uid,req.get('state'),secret);s=user_fields(c,uid,s,old)
-            if req.get('protocol')==43:
+            if req.get('protocol') in (43,431):
                 if duplicate_catalog_keys(s)-duplicate_catalog_keys(old):raise Invalid('Один источник уже связан с другой карточкой')
                 s=attach_ratings(s)
             if old is not None and s==old:result={'ok':True,'rev':rev,'state':project(c,uid,old)}

@@ -53,6 +53,7 @@ import steam_monitor
 import storage
 import steam_library
 import catalog
+import anime_watch
 from steam_queue import SteamQueue
 
 DATA = Path(os.getenv('DATA_DIR', str(BASE / 'data')))
@@ -84,7 +85,8 @@ def db_open():
 def sync_action(uid, req):
     conn=db_open()
     try:
-        if req.get('action')=='put' and req.get('protocol')!=43 and conn.execute("SELECT 1 FROM sqlite_master WHERE name='f43_version'").fetchone():return 409,{'ok':False,'error':'Обнови Mini App до 4.3'}
+        if req.get('action')=='put' and conn.execute("SELECT 1 FROM sqlite_master WHERE name='f431_anime_config'").fetchone() and req.get('protocol')!=431:return 409,{'ok':False,'error':'Обнови Mini App до 4.3.1'}
+        if req.get('action')=='put' and req.get('protocol') not in (43,431) and conn.execute("SELECT 1 FROM sqlite_master WHERE name='f43_version'").fetchone():return 409,{'ok':False,'error':'Обнови Mini App до 4.3'}
         return storage.sync(conn,uid,req,TOKEN)
     finally:conn.close()
 
@@ -139,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout=30
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog'):
+        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog','/api/anime-watch'):
             self.send_error(404);return
         try:
             length=int(self.headers.get('Content-Length','0'))
@@ -151,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
         try:
-            status,data=catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
+            status,data=anime_watch.action(db_open,uid,req,TOKEN) if path=='/api/anime-watch' else catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
             self.reply_json(status,data)
         except Exception as exc:
             log.error('API %s: %s',path,type(exc).__name__)
@@ -173,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(503, 'Mini App HTML unavailable; check index.html')
                 return
             kind = 'text/html; charset=utf-8'
-        elif path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css'):
+        elif path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js'):
             file=BASE/path[1:];compressed='gzip' in self.headers.get('Accept-Encoding','').lower()
             data=static_bytes(path[1:],file.stat().st_mtime_ns,compressed)
             kind='text/css; charset=utf-8' if path.endswith('.css') else 'text/javascript; charset=utf-8'
@@ -186,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/health':
             try:
                 read_page()
-                for name in ('app.js','app.css','foundation.js','library43.js','library43.css'):
+                for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js'):
                     if not (BASE/name).stat().st_size:raise ValueError(name)
                 c=db_open()
                 try:
@@ -204,8 +206,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css') and url.query=='v=430' else 'no-store')
-        if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css'):self.send_header('Vary','Accept-Encoding')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js') and url.query=='v=431' else 'no-store')
+        if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -277,7 +279,7 @@ def backup_loop():
 def main():
     try:
         page = read_page()
-        for name in ('app.js','app.css','foundation.js','library43.js','library43.css'):
+        for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js'):
             if not (BASE/name).stat().st_size:raise ValueError(name+' is empty')
     except (OSError, ValueError) as exc:
         raise SystemExit(f'Mini App HTML missing or invalid: {HTML_PATH}: {exc}. Upload index.html next to main.py and rebuild.') from None
@@ -285,7 +287,10 @@ def main():
     storage.initialize(DB)
     snapshot=DATA/'fortune-before-4.3.sqlite3'
     if not snapshot.exists():storage.backup_database(DB,snapshot)
+    snapshot431=DATA/'fortune-before-4.3.1.sqlite3'
+    if not snapshot431.exists():storage.backup_database(DB,snapshot431)
     c=db_open()
+    anime_watch.tables(c)
     c.execute('CREATE TABLE IF NOT EXISTS f43_version(version INTEGER PRIMARY KEY)');c.execute('INSERT OR IGNORE INTO f43_version VALUES(43)');c.commit();c.close()
     c=db_open()
     try:steam_library.initialize(c)
@@ -314,6 +319,7 @@ def main():
     Thread(target=poll, daemon=True).start()
     Thread(target=steam_monitor.loop, args=(db_open,steam_call,telegram), daemon=True).start()
     Thread(target=steam_library.loop, args=(db_open,steam_call), daemon=True).start()
+    Thread(target=anime_watch.loop, args=(db_open,TOKEN), daemon=True).start()
     server.serve_forever()
 
 if __name__ == '__main__':

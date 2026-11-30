@@ -42,6 +42,7 @@ import sqlite3
 import time
 from urllib.parse import parse_qsl, urlencode
 from threading import Lock
+import steam_monitor
 
 DATA = Path(os.getenv('DATA_DIR', str(BASE / 'data')))
 DB = DATA / 'fortune-v4.sqlite3'
@@ -136,7 +137,7 @@ def steam_action(uid,req):
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/sync','/api/steam'):
+        if path not in ('/api/sync','/api/steam','/api/steam-monitor'):
             self.send_error(404);return
         try:
             length=int(self.headers.get('Content-Length','0'))
@@ -147,7 +148,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
         try:
-            status,data=sync_action(uid,req) if path=='/api/sync' else steam_action(uid,req)
+            status,data=sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_action(uid,req)
             self.reply_json(status,data)
         except Exception as exc:
             log.error('API %s: %s',path,type(exc).__name__)
@@ -252,6 +253,7 @@ def main():
     server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
     log.info('HTTP listening on 0.0.0.0:%s', PORT)
     Thread(target=poll, daemon=True).start()
+    Thread(target=steam_monitor.loop, args=(db_open,steam_call,telegram), daemon=True).start()
     server.serve_forever()
 
 if __name__ == '__main__':

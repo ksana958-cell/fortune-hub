@@ -1,4 +1,4 @@
-"""Steam Library 4.2.3: independent owner-scoped catalog and paced imports.
+"""Steam Library 4.2.4: independent owner-scoped catalog and paced imports.
 No collection revisions, no report schedule changes, no API credentials in responses.
 """
 import json, logging, re, time
@@ -28,6 +28,8 @@ def initialize(c):
     # Additive migration: preserve every existing snapshot and library row.
     if 'priority' not in {r[1] for r in c.execute('PRAGMA table_info(f421_library)')}:
         c.execute('ALTER TABLE f421_library ADD COLUMN priority INTEGER NOT NULL DEFAULT 0')
+    if 'diagnostic' not in {r[1] for r in c.execute('PRAGMA table_info(f421_library)')}:
+        c.execute("ALTER TABLE f421_library ADD COLUMN diagnostic TEXT NOT NULL DEFAULT ''")
     c.commit()
 
 
@@ -80,23 +82,52 @@ def refresh(db,call,cfg,now):
         LOG.warning('Steam library refresh: %s',type(exc).__name__);return False
 
 
-def player_stats(call,key,sid,app):
+def _personal_rows(ach, key_field, fallback_names=None):
+    if not isinstance(ach,list) or len(ach)>50000:return None
+    details=[];seen=set()
+    for x in ach:
+        if not isinstance(x,dict):return None
+        k=x.get(key_field);done=x.get('achieved')
+        if not isinstance(k,str) or not k or len(k)>150 or k in seen or type(done) is not int or done not in (0,1):return None
+        seen.add(k);details.append({'key':k,'name':str((fallback_names or {}).get(k) or x.get('name') or k)[:180],'done':done==1,'unlocktime':number(x.get('unlocktime'),0)})
+    return {'total':len(details),'earned':sum(x['done'] for x in details),'achievements':details}
+
+
+def player_stats(call,key,sid,app,diagnostic=None):
+    # GetPlayerAchievements normally gives a complete personal list. A second official
+    # endpoint is usable only if the personal keys exactly cover the current schema.
+    notes=diagnostic if diagnostic is not None else []
     try:
         p=call('ISteamUserStats/GetPlayerAchievements/v1/',key=key,steamid=sid,appid=app,l='russian').get('playerstats',{})
-        ach=p.get('achievements')
-        if p.get('success') is not True or not isinstance(ach,list):return None
-        details=[];seen=set()
-        for x in ach:
-            k=x.get('apiname');done=x.get('achieved')
-            if not isinstance(k,str) or not k or len(k)>150 or k in seen or type(done) is not int or done not in (0,1):return None
-            seen.add(k);details.append({'key':k,'name':str(x.get('name') or k)[:180],'done':done==1,'unlocktime':number(x.get('unlocktime'),0)})
-        # Avoid absurdly large API responses. No truncation of the count.
-        if len(details)>50000:return None
-        return {'total':len(details),'earned':sum(x['done'] for x in details),'achievements':details}
+        result=_personal_rows(p.get('achievements'),'apiname') if p.get('success') is True else None
+        if result is not None and result['total']>0:
+            notes.append('GetPlayerAchievements: OK');return result
+        notes.append('GetPlayerAchievements: пустой список' if result is not None else 'GetPlayerAchievements: нет полной статистики')
     except HTTPError as exc:
-        if exc.code in (401,429,500,502,503,504):raise
-        return None
-    except (ValueError,TypeError,AttributeError):return None
+        notes.append(f'GetPlayerAchievements: HTTP {exc.code}')
+        if exc.code in (401,429):raise
+        if exc.code>=500: return None  # do not amplify a potential service outage with extra requests
+    except (ValueError,TypeError,AttributeError):notes.append('GetPlayerAchievements: неверный формат')
+    try:
+        p=call('ISteamUserStats/GetUserStatsForGame/v2/',key=key,steamid=sid,appid=app).get('playerstats',{})
+        if p.get('steamID') is not None and str(p['steamID'])!=sid:
+            notes.append('GetUserStatsForGame: другой аккаунт');return None
+        alt=_personal_rows(p.get('achievements'),'name')
+        if not alt or not alt['total']:
+            notes.append('GetUserStatsForGame: нет списка');return result if 'result' in locals() else None
+        raw=call('ISteamUserStats/GetSchemaForGame/v2/',key=key,appid=app,l='russian').get('game',{}).get('availableGameStats',{}).get('achievements')
+        if not isinstance(raw,list) or not all(isinstance(x,dict) and isinstance(x.get('name'),str) and x['name'] for x in raw):
+            notes.append('Резервный метод: схема недоступна');return None
+        names={x['name']:x.get('displayName') or x['name'] for x in raw}
+        if len(names)!=len(raw) or {x['key'] for x in alt['achievements']}!=set(names):
+            notes.append('Резервный метод: неполный список');return None
+        for x in alt['achievements']:x['name']=str(names[x['key']])[:180]
+        notes.append('GetUserStatsForGame: OK, сверено со схемой');return alt
+    except HTTPError as exc:
+        notes.append(f'Резервный метод: HTTP {exc.code}')
+        if exc.code in (401,429):raise
+    except (ValueError,TypeError,AttributeError):notes.append('Резервный метод: неверный формат')
+    return result if 'result' in locals() else None
 
 
 def schema_count(call,key,app):
@@ -107,7 +138,7 @@ def schema_count(call,key,app):
         if isinstance(ach,list) and all(isinstance(x,dict) and isinstance(x.get('name'),str) and x['name'] for x in ach):
             keys={x['name'] for x in ach};return len(keys) if len(keys)==len(ach) else None
     except HTTPError as exc:
-        if exc.code in (401,429,500,502,503,504):raise
+        if exc.code in (401,429):raise
     except (ValueError,TypeError,AttributeError):pass
     return None
 
@@ -118,24 +149,26 @@ def scan_batch(db,call,cfg,now,pause=time.sleep):
     try:
         rows=c.execute('SELECT app,minutes FROM f421_library WHERE account=? AND visible=1 AND due<=? ORDER BY priority DESC,minutes>0 DESC,checked=0 DESC,minutes DESC,due,app LIMIT ?',(a,now,BATCH)).fetchall()
     finally:c.close()
+    failures=0;ok_count=0;checked_count=0
     for app,mins in rows:
         # Use the request start time so a delayed result cannot supersede a newer monitor snapshot.
-        stamp=int(time.time()*1000);result=None;schema=None;status='unavailable';delay=DAY
+        stamp=int(time.time()*1000);result=None;schema=None;status='unavailable';delay=DAY;notes=[]
         try:
-            result=player_stats(call,key,sid,app)
+            result=player_stats(call,key,sid,app,notes)
             if result is not None and result['total']>0:
                 status='ok';delay=7*DAY
-            else:
+            elif not any('HTTP 5' in n for n in notes):
                 pause(.5);schema=schema_count(call,key,app)
                 if schema==0 or result is not None and result['total']==0 and schema in (None,0):status='no_achievements';delay=7*DAY
                 elif schema is not None and schema>0:status='schema_only';delay=DAY
         except HTTPError as exc:
             # API-wide failure: stop this batch, persist cooldown. Do not retry hundreds of titles at once.
-            if exc.code in (401,429,500,502,503,504):
+            if exc.code in (401,429):
                 c=db()
                 try:
-                    c.execute('BEGIN IMMEDIATE');m=meta(c,a);m.update(stats_pause=now+1800,stats_error='Steam временно не принимает запросы статистики. Повтор позже.');put_meta(c,a,m);c.commit()
+                    c.execute('BEGIN IMMEDIATE');m=meta(c,a);m.update(stats_pause=now+1800,stats_error=f'Steam HTTP {exc.code} · AppID {app}. Повтор позже.');put_meta(c,a,m);c.commit()
                 finally:c.close()
+                LOG.warning('Steam library batch paused: HTTP %s, app %s',exc.code,app)
                 return False
         except (OSError,TimeoutError):
             c=db()
@@ -143,6 +176,9 @@ def scan_batch(db,call,cfg,now,pause=time.sleep):
                 c.execute('BEGIN IMMEDIATE');m=meta(c,a);m.update(stats_pause=now+1200,stats_error='Steam временно недоступен. Повтор позже.');put_meta(c,a,m);c.commit()
             finally:c.close()
             return False
+        server_failure=any('HTTP 5' in n for n in notes) and status!='ok'
+        if server_failure:delay=1800;failures+=1
+        else:failures=0
         c=db()
         try:
             c.execute('BEGIN IMMEDIATE');old,oldstamp=storage.steam_snapshot(c,a,app)
@@ -152,9 +188,18 @@ def scan_batch(db,call,cfg,now,pause=time.sleep):
                 storage.record_steam(c,a,app,result,stamp)
             elif status=='no_achievements' and result is not None:
                 storage.record_steam(c,a,app,result,stamp)
-            c.execute('UPDATE f421_library SET checked=?,due=?,status=?,priority=0,schema_total=COALESCE(?,schema_total) WHERE account=? AND app=?',(now,now+delay,status,schema,a,app));m=meta(c,a);m.update(stats_error='',stats_pause=0);put_meta(c,a,m);c.commit()
+            c.execute('UPDATE f421_library SET checked=?,due=?,status=?,priority=0,schema_total=COALESCE(?,schema_total),diagnostic=? WHERE account=? AND app=?',(now,now+delay,status,schema,'; '.join(notes)[:500],a,app));m=meta(c,a);m.update(stats_error='',stats_pause=0);put_meta(c,a,m);c.commit()
         finally:c.close()
+        checked_count+=1;ok_count+=status=='ok'
+        if status!='ok' and mins>0:LOG.info('Steam library app %s: %s (%s)',app,status,'; '.join(notes))
+        if failures>=3:
+            c=db()
+            try:
+                c.execute('BEGIN IMMEDIATE');m=meta(c,a);m.update(stats_pause=now+300,stats_error='Steam: несколько HTTP 5xx подряд. Проверенные игры отложены, остальные продолжатся через 5 минут.');put_meta(c,a,m);c.commit()
+            finally:c.close()
+            break
         pause(.5)
+    if rows:LOG.info('Steam library batch: %s checked, %s with personal achievements',checked_count,ok_count)
     return bool(rows)
 
 
@@ -173,6 +218,12 @@ def action(db,uid,req,now=None):
                 c.execute("UPDATE f421_library SET due=MIN(due,?) WHERE account=? AND visible=1 AND status IN ('unavailable','schema_only','pending') AND checked<=?",(now,a,now-1200))
                 put_meta(c,a,m);c.commit();WAKE.set();return 200,{'ok':True,'queued':True}
             c.rollback();return 200,{'ok':True,'queued':False,'retry_after':max(0,REFRESH_COOLDOWN-now+m.get('manual',0))}
+        if op=='recheck_played':
+            c.execute('BEGIN IMMEDIATE');m=meta(c,a);last=m.get('played_manual',0)
+            if last and now-last<REFRESH_COOLDOWN:
+                c.rollback();return 200,{'ok':True,'queued':False,'retry_after':REFRESH_COOLDOWN-now+last}
+            count=c.execute('UPDATE f421_library SET due=MIN(due,?),priority=1 WHERE account=? AND visible=1 AND minutes>0',(now,a)).rowcount
+            m['played_manual']=now;put_meta(c,a,m);c.commit();WAKE.set();return 200,{'ok':True,'queued':True,'count':count}
         if op=='verify':
             app=str(req.get('appid',''))
             if not re.fullmatch(r'[1-9]\d{0,9}',app):return 400,{'ok':False,'error':'Некорректный AppID'}
@@ -191,7 +242,7 @@ def action(db,uid,req,now=None):
             return 200,{'ok':True,'achievements':snap.get('achievements',[]),'total':snap.get('total'),'earned':snap.get('earned'),'updated':snap.get('achAt',stamp)}
         if op!='list':return 400,{'ok':False,'error':'Неизвестное действие'}
         m=meta(c,a)
-        rows=c.execute('SELECT app,name,minutes,recent,last_played,icon,visible,checked,status,schema_total,priority FROM f421_library WHERE account=? ORDER BY name COLLATE NOCASE,app',(a,)).fetchall()
+        rows=c.execute('SELECT app,name,minutes,recent,last_played,icon,visible,checked,status,schema_total,priority,diagnostic FROM f421_library WHERE account=? ORDER BY name COLLATE NOCASE,app',(a,)).fetchall()
         # Build links by the existing AppID rules; exact titles and known variants only.
         owned={r[0]:{'name':r[1]} for r in rows if r[6]};_,state=storage.read_state(c,owner)
         linked={}
@@ -199,9 +250,9 @@ def action(db,uid,req,now=None):
             app=storage.app_for(c,a,item) or steam_monitor.choose(item,owned)
             if app:linked.setdefault(app,{'id':item['id'],'status':item.get('status','queue')})
         items=[]
-        for app,name,mins,recent,last,icon,visible,checked,status,schema,priority in rows:
+        for app,name,mins,recent,last,icon,visible,checked,status,schema,priority,diagnostic in rows:
             snap,stamp=storage.steam_snapshot(c,a,app);total=snap.get('total');earned=snap.get('earned')
-            items.append({'appid':app,'name':name,'minutes':mins,'recent':recent,'last_played':last,'icon':icon,'visible':bool(visible),'checked':checked,'status':status,'queued':bool(priority),'schema_total':schema,'earned':earned,'total':total,'perfect':storage.steam_perfect(snap),'updated':snap.get('achAt',stamp) if total is not None else None,'linked':linked.get(app)})
+            items.append({'appid':app,'name':name,'minutes':mins,'recent':recent,'last_played':last,'icon':icon,'visible':bool(visible),'checked':checked,'status':status,'queued':bool(priority),'diagnostic':diagnostic,'schema_total':schema,'earned':earned,'total':total,'perfect':storage.steam_perfect(snap),'updated':snap.get('achAt',stamp) if total is not None else None,'linked':linked.get(app)})
         return 200,{'ok':True,'items':items,'last':m.get('last'), 'next':m.get('next'), 'error':m.get('error',''),'stats_error':m.get('stats_error',''),'stats_pause':m.get('stats_pause',0),'requested':m.get('requested',False),'steamid':sid}
     finally:c.close()
 
@@ -212,7 +263,12 @@ def tick(db,call,now=None):
     now=int(time.time() if now is None else now);_,sid,owner=cfg;a=owner+':'+sid
     with LOCK:
         c=db()
-        try:m=meta(c,a)
+        try:
+            c.execute('BEGIN IMMEDIATE');m=meta(c,a)
+            if not m.get('repair424'):
+                c.execute('UPDATE f421_library SET due=MIN(due,?),priority=1 WHERE account=? AND visible=1 AND minutes>0',(now,a))
+                m['repair424']=True;put_meta(c,a,m)
+            c.commit()
         finally:c.close()
         if now>=m.get('next',0):refresh(db,call,cfg,now)
         c=db()

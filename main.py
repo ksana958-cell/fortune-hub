@@ -86,7 +86,7 @@ def sync_action(uid, req):
 
 def steam_call(path, **params):
     url='https://api.steampowered.com/'+path+'?'+urlencode(params)
-    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.2.3'}),timeout=10) as r: return json.load(r)
+    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.2.4'}),timeout=10) as r: return json.load(r)
 
 def steam_action(uid,req):
     key=os.getenv('STEAM_API_KEY','').strip(); sid=os.getenv('STEAM_ID64','').strip(); owner=os.getenv('STEAM_OWNER_ID','').strip()

@@ -36,7 +36,125 @@ def app_url():
             return 'https://' + u.netloc + (u.path.rstrip('/') if key == 'WEBAPP_URL' else '') + '/'
     return None
 
+import hashlib
+import hmac
+import sqlite3
+import time
+from urllib.parse import parse_qsl, urlencode
+from threading import Lock
+
+DATA = Path(os.getenv('DATA_DIR', str(BASE / 'data')))
+DB = DATA / 'fortune-v4.sqlite3'
+STEAM_LOCK = Lock()
+STEAM_CACHE = {}
+STEAM_REQUESTS = []
+
+def auth_user(raw):
+    if not TOKEN or not isinstance(raw, str) or len(raw)>16000:
+        raise ValueError('Открой приложение внутри Telegram')
+    fields = dict(parse_qsl(raw, keep_blank_values=True))
+    signature = fields.pop('hash', '')
+    check = '\n'.join(f'{k}={v}' for k,v in sorted(fields.items()))
+    secret = hmac.new(b'WebAppData', TOKEN.encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(signature, hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()):
+        raise ValueError('Подпись Telegram недействительна')
+    if not -60 <= time.time()-int(fields.get('auth_date','0')) <= 86400:
+        raise ValueError('Сессия истекла, открой Mini App заново')
+    uid = json.loads(fields['user'])['id']
+    if not isinstance(uid,int) or uid<=0: raise ValueError('Некорректный пользователь')
+    return str(uid)
+
+def db_open():
+    DATA.mkdir(parents=True, exist_ok=True)
+    conn=sqlite3.connect(DB, timeout=15)
+    conn.execute('CREATE TABLE IF NOT EXISTS states (uid TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)')
+    conn.execute('CREATE TABLE IF NOT EXISTS backups (uid TEXT, rev INTEGER, state TEXT, PRIMARY KEY(uid,rev))')
+    return conn
+
+def sync_action(uid, req):
+    conn=db_open()
+    try:
+        if req.get('action')=='get':
+            row=conn.execute('SELECT rev,state FROM states WHERE uid=?',(uid,)).fetchone()
+            return 200, {'ok':True,'rev':row[0] if row else 0,'state':json.loads(row[1]) if row else None}
+        if req.get('action')=='backup':
+            row=conn.execute('SELECT rev,state FROM backups WHERE uid=? ORDER BY rev DESC LIMIT 1',(uid,)).fetchone()
+            return 200, {'ok':True,'rev':row[0] if row else 0,'state':json.loads(row[1]) if row else None}
+        if req.get('action')!='put': return 400, {'ok':False,'error':'Неизвестная операция'}
+        state=req.get('state')
+        if not isinstance(state,dict) or not isinstance(state.get('categories'),dict) or not isinstance(state.get('ratings'),list): return 400, {'ok':False,'error':'Некорректная копия'}
+        raw=json.dumps(state,ensure_ascii=False,separators=(',',':'))
+        if len(raw.encode())>2_000_000: return 413, {'ok':False,'error':'Копия слишком большая (2 МБ). Экспортируй данные.'}
+        conn.execute('BEGIN IMMEDIATE')
+        row=conn.execute('SELECT rev,state FROM states WHERE uid=?',(uid,)).fetchone()
+        rev=row[0] if row else 0
+        if req.get('rev')!=rev: return 409, {'ok':False,'error':'Конфликт версий: другая копия уже записана'}
+        if row:
+            conn.execute('INSERT OR REPLACE INTO backups VALUES(?,?,?)',(uid,rev,row[1]))
+            conn.execute('DELETE FROM backups WHERE uid=? AND rev NOT IN (SELECT rev FROM backups WHERE uid=? ORDER BY rev DESC LIMIT 3)',(uid,uid))
+        conn.execute('INSERT OR REPLACE INTO states VALUES(?,?,?)',(uid,rev+1,raw));conn.commit()
+        return 200, {'ok':True,'rev':rev+1}
+    finally: conn.close()
+
+def steam_call(path, **params):
+    url='https://api.steampowered.com/'+path+'?'+urlencode(params)
+    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.0'}),timeout=10) as r: return json.load(r)
+
+def steam_action(uid,req):
+    key=os.getenv('STEAM_API_KEY','').strip(); sid=os.getenv('STEAM_ID64','').strip(); owner=os.getenv('STEAM_OWNER_ID','').strip()
+    if not key or not sid.isdigit() or len(sid)!=17 or not owner: return 503,{'ok':False,'error':'Настрой STEAM_API_KEY, STEAM_ID64, STEAM_OWNER_ID в BotHost'}
+    if uid!=owner: return 403,{'ok':False,'error':'Steam подключён только для владельца бота'}
+    app=str(req.get('appid',''))
+    if not app.isdigit() or not 1<=len(app)<=10: return 400,{'ok':False,'error':'Некорректный AppID'}
+    with STEAM_LOCK:
+        now=time.time();cached=STEAM_CACHE.get(app)
+        if cached and now-cached[0]<300:return 200,cached[1]
+        STEAM_REQUESTS[:]=[t for t in STEAM_REQUESTS if now-t<60]
+        if len(STEAM_REQUESTS)>=12:return 429,{'ok':False,'error':'Слишком много запросов. Повтори через минуту.'}
+        STEAM_REQUESTS.append(now)
+    hours=earned=total=None
+    details=None
+    try:
+        data=steam_call('IPlayerService/GetOwnedGames/v1/',key=key,steamid=sid,include_played_free_games=1,**{'appids_filter[0]':app})
+        game=next((x for x in data.get('response',{}).get('games',[]) if str(x.get('appid'))==app),None)
+        if game is not None: hours=round(game.get('playtime_forever',0)/60,2)
+    except Exception: pass
+    try:
+        data=steam_call('ISteamUserStats/GetPlayerAchievements/v1/',key=key,steamid=sid,appid=app,l='russian')
+        player=data.get('playerstats',{}); ach=player.get('achievements')
+        if player.get('success') and isinstance(ach,list):
+            total=len(ach);earned=sum(x.get('achieved')==1 for x in ach)
+            details=[{'key':str(x.get('apiname',''))[:150],'name':str(x.get('name') or x.get('apiname',''))[:180],'done':x.get('achieved')==1} for x in ach[:1000]]
+    except Exception: pass
+    if hours is None and total is None: return 502,{'ok':False,'error':'Steam не вернул статистику. Проверь AppID, ключ и публичность сведений об играх.'}
+    result={'ok':True,'hours':hours,'total':total,'earned':earned,'achievements':details}
+    with STEAM_LOCK:
+        if len(STEAM_CACHE)>500: STEAM_CACHE.clear()
+        STEAM_CACHE[app]=(now,result)
+    return 200,result
+
 class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        path=urlsplit(self.path).path
+        if path not in ('/api/sync','/api/steam'):
+            self.send_error(404);return
+        try:
+            length=int(self.headers.get('Content-Length','0'))
+            if not 0<length<=2_100_000:
+                self.reply_json(413,{'ok':False,'error':'Слишком большой запрос'});return
+            req=json.loads(self.rfile.read(length))
+            uid=auth_user(req.get('initData'))
+        except Exception:
+            self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
+        try:
+            status,data=sync_action(uid,req) if path=='/api/sync' else steam_action(uid,req)
+            self.reply_json(status,data)
+        except Exception as exc:
+            log.error('API %s: %s',path,type(exc).__name__)
+            self.reply_json(500,{'ok':False,'error':'Ошибка серверного хранилища или интеграции'})
+    def reply_json(self,status,data):
+        raw=json.dumps(data,ensure_ascii=False).encode()
+        self.send_response(status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
     def do_GET(self):
         self.serve(False)
     def do_HEAD(self):

@@ -100,11 +100,10 @@ def scan(db_open,steam_call,now,cfg,pause=time.sleep):
         if app not in owned:results[app]={'status':'not_visible'};continue
         hours=round(max(0,owned[app].get('playtime_forever',0))/60,2)
         try:
-            player=steam_call('ISteamUserStats/GetPlayerAchievements/v1/',key=key,steamid=sid,appid=app,l='russian').get('playerstats',{})
-            ach=player.get('achievements')
-            if not player.get('success') or not isinstance(ach,list):raise ValueError('achievements unavailable')
-            details=[{'key':str(x.get('apiname',''))[:150],'name':str(x.get('name') or x.get('apiname',''))[:180],'done':x.get('achieved')==1,'unlocktime':int(x.get('unlocktime') or 0)} for x in ach if x.get('apiname')]
-            results[app]={'status':'ok' if details else 'no_achievements','hours':hours,'achievements':details,'total':len(details),'earned':sum(x['done'] for x in details)}
+            from steam_library import player_stats
+            stats=player_stats(steam_call,key,sid,app)
+            if stats is None:raise ValueError('achievements unavailable')
+            results[app]={'status':'ok' if stats['total'] else 'no_achievements','hours':hours,**stats}
         except Exception:
             results[app]={'status':'hours_only','hours':hours}
         pause(.15)

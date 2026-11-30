@@ -86,7 +86,7 @@ def sync_action(uid, req):
 
 def steam_call(path, **params):
     url='https://api.steampowered.com/'+path+'?'+urlencode(params)
-    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.2.1'}),timeout=10) as r: return json.load(r)
+    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.2.2'}),timeout=10) as r: return json.load(r)
 
 def steam_action(uid,req):
     key=os.getenv('STEAM_API_KEY','').strip(); sid=os.getenv('STEAM_ID64','').strip(); owner=os.getenv('STEAM_OWNER_ID','').strip()
@@ -108,11 +108,9 @@ def steam_action(uid,req):
         if game is not None: hours=round(game.get('playtime_forever',0)/60,2)
     except Exception: pass
     try:
-        data=steam_call('ISteamUserStats/GetPlayerAchievements/v1/',key=key,steamid=sid,appid=app,l='russian')
-        player=data.get('playerstats',{}); ach=player.get('achievements')
-        if player.get('success') and isinstance(ach,list):
-            total=len(ach);earned=sum(x.get('achieved')==1 for x in ach)
-            details=[{'key':str(x.get('apiname',''))[:150],'name':str(x.get('name') or x.get('apiname',''))[:180],'done':x.get('achieved')==1,'unlocktime':int(x.get('unlocktime') or 0)} for x in ach[:1000]]
+        stats=steam_library.player_stats(steam_call,key,sid,app)
+        if stats is not None:
+            total=stats['total'];earned=stats['earned'];details=stats['achievements']
     except Exception: pass
     if hours is None and total is None: return 502,{'ok':False,'error':'Steam не вернул статистику. Проверь AppID, ключ и публичность сведений об играх.'}
     result={'ok':True,'hours':hours,'total':total,'earned':earned,'achievements':details}
@@ -120,6 +118,7 @@ def steam_action(uid,req):
     try:
         c.execute('BEGIN IMMEDIATE');storage.record_steam(c,owner+':'+sid,app,result,int(now*1000));c.commit()
     finally:c.close()
+    result={**result,'perfect':storage.steam_perfect(result),'achievements':details[:1000] if details is not None else None}
     with STEAM_LOCK:
         if len(STEAM_CACHE)>500: STEAM_CACHE.clear()
         STEAM_CACHE[app]=(now,result)
@@ -193,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js') and url.query=='v=421' else 'no-store')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js') and url.query=='v=422' else 'no-store')
         if path in ('/app.js','/app.css','/foundation.js'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')

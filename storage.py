@@ -172,11 +172,21 @@ def account_for(uid):
     sid=os.getenv('STEAM_ID64','').strip();owner=os.getenv('STEAM_OWNER_ID','').strip()
     return uid+':'+sid if owner==uid and re.fullmatch(r'\d{17}',sid) else None
 
-def app_for(c,account,item):
+def library_owned(c,account):
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='f421_library'").fetchone():return {}
+    return {app:{'name':name} for app,name in c.execute('SELECT app,name FROM f421_library WHERE account=? AND visible=1',(account,))}
+
+def app_for(c,account,item,owned=None):
     g=item.get('game') or {};app=str(g.get('appId') or '')
     if re.fullmatch(r'\d{1,10}',app):return app
     row=c.execute('SELECT app,title FROM f42_links WHERE account=? AND item_id=?',(account,item['id'])).fetchone()
-    return row[0] if row and row[1]==item['name'] else ''
+    if row and row[1]==item['name']:return row[0]
+    # The independent library can resolve a new queue item before the daily monitor runs.
+    if owned is None:owned=library_owned(c,account)
+    if not owned:return ''
+    from steam_monitor import choose
+    candidate=choose(item,owned)
+    return candidate if candidate in owned else ''
 
 def steam_snapshot(c,account,app):
     row=c.execute('SELECT payload,updated FROM f42_steam WHERE account=? AND app=?',(account,app)).fetchone()
@@ -202,19 +212,26 @@ def record_steam(c,account,app,result,stamp):
         fields=('hours','earned','total');before={k:old.get(k) for k in fields};after={k:merged.get(k) for k in fields}
         if before!=after:event(c,account.split(':',1)[0],'steam_observation','games',None,{'appid':app,'before':before,'after':after,'baseline':not bool(old)})
 
+def steam_perfect(snap):
+    total=snap.get('total');earned=snap.get('earned');ach=snap.get('achievements')
+    return (type(total) is int and total>0 and type(earned) is int and earned==total
+            and isinstance(ach,list) and len(ach)==total
+            and all(isinstance(a,dict) and a.get('done') is True and isinstance(a.get('key'),str) and a['key'] for a in ach)
+            and len({a['key'] for a in ach})==total)
+
 def project(c,uid,state):
     if state is None:return None
-    s=load(dump(state));account=account_for(uid)
+    s=load(dump(state));account=account_for(uid);owned=library_owned(c,account) if account else {}
     for item in s['categories']['games']['items']:
-        g=item.get('game') or {};item['game']=g;g['steamVerified']=False
+        g=item.get('game') or {};item['game']=g;g['steamVerified']=False;g['steamPerfect']=False
         if not account:continue
-        app=app_for(c,account,item)
+        app=app_for(c,account,item,owned)
         if not app:continue
         if not g.get('appId'):g['appId']=app;g['autoApp']=True
         snap,stamp=steam_snapshot(c,account,app)
         if 'hours' in snap:g['hours']=snap['hours']
         if isinstance(snap.get('achievements'),list) and 'total' in snap:
-            g.update(total=snap['total'],earned=snap['earned'],achievements=snap['achievements'],steamVerified=True,steamAt=snap.get('achAt') or stamp or g.get('steamAt') or 0)
+            g.update(total=snap['total'],earned=snap['earned'],achievements=snap['achievements'],steamVerified=True,steamPerfect=steam_perfect(snap),steamAt=snap.get('achAt') or stamp or g.get('steamAt') or 0)
     return s
 
 def user_fields(c,uid,incoming,old):
@@ -223,7 +240,7 @@ def user_fields(c,uid,incoming,old):
         g=x.get('game') or {};x['game']=g;prior=prev.get(x['id'],{}).get('game') or {};app=str(g.get('appId') or '')
         # autoApp is an overlay hint, not a user-selected permanent link.
         if g.pop('autoApp',False) and account and app==app_for(c,account,{'id':x['id'],'name':x['name'],'game':{}}):g['appId']=''
-        g.pop('steamVerified',None)
+        g.pop('steamVerified',None);g.pop('steamPerfect',None)
         snap,_=steam_snapshot(c,account,app) if account and app else ({},0)
         if snap:
             # Steam-owned fields never flow back from stale clients. Manual notes/DLC/status remain editable.

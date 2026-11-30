@@ -1,0 +1,7 @@
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const src=fs.readFileSync(__dirname+'/app.js','utf8');
+const start=src.indexOf('const isPerfect='),end=src.indexOf('function localSave()',start);
+assert.ok(start>=0&&end>start);
+const c={};vm.createContext(c);vm.runInContext(`let tab='games';let list=[];let history=[];let noRepeat=false;const get=()=>({items:list,history});const prefs=()=>({noRepeat});${src.slice(start,end)};globalThis.test={isPerfect,eligible,effectivelyDone,active,set:(a,t='games',h=[],nr=false)=>{list=a;tab=t;history=h;noRepeat=nr}}`,c);
+const t=c.test,perfect={id:'a',status:'queue',game:{steamVerified:true,steamPerfect:true,appId:'1'}},manual={id:'b',status:'queue',game:{total:1,earned:1}},unfinished={id:'c',status:'queue',game:{steamVerified:true,steamPerfect:false,appId:'3'}},done={id:'d',status:'done'},current={id:'e',status:'current'};
+t.set([perfect,manual,unfinished,done,current]);assert.equal(t.active().map(x=>x.id).join(','),'b,c');assert.ok(t.effectivelyDone(perfect,'games'));assert.ok(!t.effectivelyDone(manual,'games'));t.set([perfect,manual,unfinished],'games',[{id:'b'}],true);assert.equal(t.active().map(x=>x.id).join(','),'c');t.set([perfect],'games',[],true);assert.equal(t.active().length,0);t.set([perfect,manual],'anime');assert.equal(t.active().length,2);perfect.game.steamPerfect=false;t.set([perfect]);assert.equal(t.active().length,1);console.log('Hall wheel tests passed');

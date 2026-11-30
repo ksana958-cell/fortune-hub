@@ -184,7 +184,7 @@ def action(db,uid,req,now=None):
         items=[]
         for app,name,mins,recent,last,icon,visible,checked,status,schema in rows:
             snap,stamp=storage.steam_snapshot(c,a,app);total=snap.get('total');earned=snap.get('earned')
-            items.append({'appid':app,'name':name,'minutes':mins,'recent':recent,'last_played':last,'icon':icon,'visible':bool(visible),'checked':checked,'status':status,'schema_total':schema,'earned':earned,'total':total,'updated':snap.get('achAt',stamp) if total is not None else None,'linked':linked.get(app)})
+            items.append({'appid':app,'name':name,'minutes':mins,'recent':recent,'last_played':last,'icon':icon,'visible':bool(visible),'checked':checked,'status':status,'schema_total':schema,'earned':earned,'total':total,'perfect':storage.steam_perfect(snap),'updated':snap.get('achAt',stamp) if total is not None else None,'linked':linked.get(app)})
         return 200,{'ok':True,'items':items,'last':m.get('last'), 'next':m.get('next'), 'error':m.get('error',''),'stats_error':m.get('stats_error',''),'requested':m.get('requested',False),'steamid':sid}
     finally:c.close()
 

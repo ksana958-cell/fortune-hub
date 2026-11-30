@@ -52,19 +52,23 @@ def tmrow(d):
     return row('tmdb',i,d.get('name') or d.get('original_name'),year=year(d.get('first_air_date')),poster=tmimg(d.get('poster_path'),'w342'),backdrop=tmimg(d.get('backdrop_path'),'w780'),description=plain(d.get('overview')),genres=[text(g.get('name'),80) for g in d.get('genres',[]) if isinstance(g,dict)],seasons=[season(s['season_number'],s.get('episode_count'),s.get('name')) for s in d.get('seasons',[]) if isinstance(s,dict) and type(s.get('season_number')) is int and s['season_number']>0],runtime=num((d.get('episode_run_time') or [0])[0]),links=links,status=text(d.get('status'),80))
 def shiki(query,by_id=False):
     field='ids' if by_id else 'search';q='query($q:String!){animes('+field+':$q,limit:12){id name russian episodes episodesAired duration status airedOn{year} poster{mainUrl} genres{name russian} description}}'
-    r=http('https://shikimori.one/api/graphql',body={'query':q,'variables':{'q':query}})
+    try:
+        r=http('https://shikimori.io/api/graphql',body={'query':q,'variables':{'q':query}})
+    except HTTPError as e:
+        if e.code not in (400,404,405,422):raise
+        return shiki_rest(query,by_id)
     if r.get('errors'):return shiki_rest(query,by_id)
-    return [row('shikimori',x['id'],x.get('russian') or x.get('name'),year=(x.get('airedOn') or {}).get('year'),poster=image((x.get('poster') or {}).get('mainUrl')),description=plain(x.get('description')),genres=[text(g.get('russian') or g.get('name'),80) for g in x.get('genres',[])],seasons=[season(1,x.get('episodes') or x.get('episodesAired'),'Эпизоды')],runtime=num(x.get('duration')),status=text(x.get('status')),links={'Shikimori':'https://shikimori.one/animes/'+str(x['id'])}) for x in r.get('data',{}).get('animes',[])]
+    return [row('shikimori',x['id'],x.get('russian') or x.get('name'),year=(x.get('airedOn') or {}).get('year'),poster=image((x.get('poster') or {}).get('mainUrl')),description=plain(x.get('description')),genres=[text(g.get('russian') or g.get('name'),80) for g in x.get('genres',[])],seasons=[season(1,x.get('episodes') or x.get('episodesAired'),'Эпизоды')],runtime=num(x.get('duration')),status=text(x.get('status')),links={'Shikimori':'https://shikimori.io/animes/'+str(x['id'])}) for x in r.get('data',{}).get('animes',[])]
 def shiki_rest(query,by_id=False):
-    url='https://shikimori.one/api/animes'+('/'+query if by_id else '')
+    url='https://shikimori.io/api/animes'+('/'+query if by_id else '')
     raw=http(url,None if by_id else {'search':query,'limit':12});rows=[raw] if by_id else raw
     if not isinstance(rows,list):raise ValueError('Shikimori: неизвестный формат REST')
     out=[]
     for x in rows[:12]:
         if not isinstance(x,dict) or not x.get('id'):continue
         poster=(x.get('image') or {}).get('original','')
-        if isinstance(poster,str) and poster.startswith('/') and not poster.startswith('//'):poster='https://shikimori.one'+poster
-        out.append(row('shikimori',x['id'],x.get('russian') or x.get('name'),year=year(x.get('aired_on')),poster=image(poster),description=plain(x.get('description')),genres=[text(g.get('russian') or g.get('name'),80) for g in x.get('genres',[]) if isinstance(g,dict)],seasons=[season(1,x.get('episodes') or x.get('episodes_aired'),'Эпизоды')],runtime=num(x.get('duration')),status=text(x.get('status')),links={'Shikimori':'https://shikimori.one/animes/'+str(x['id'])}))
+        if isinstance(poster,str) and poster.startswith('/') and not poster.startswith('//'):poster='https://shikimori.io'+poster
+        out.append(row('shikimori',x['id'],x.get('russian') or x.get('name'),year=year(x.get('aired_on')),poster=image(poster),description=plain(x.get('description')),genres=[text(g.get('russian') or g.get('name'),80) for g in x.get('genres',[]) if isinstance(g,dict)],seasons=[season(1,x.get('episodes') or x.get('episodes_aired'),'Эпизоды')],runtime=num(x.get('duration')),status=text(x.get('status')),links={'Shikimori':'https://shikimori.io/animes/'+str(x['id'])}))
     return out
 def kp(path,params=None):
     key=os.getenv('KINOPOISK_API_KEY','').strip()

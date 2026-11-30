@@ -1,4 +1,4 @@
-"""Steam Library 4.2.1: independent owner-scoped catalog and paced imports.
+"""Steam Library 4.2.3: independent owner-scoped catalog and paced imports.
 No collection revisions, no report schedule changes, no API credentials in responses.
 """
 import json, logging, re, time
@@ -25,6 +25,9 @@ def initialize(c):
         PRIMARY KEY(account,app));
     CREATE INDEX IF NOT EXISTS f421_library_due ON f421_library(account,visible,due);
     ''')
+    # Additive migration: preserve every existing snapshot and library row.
+    if 'priority' not in {r[1] for r in c.execute('PRAGMA table_info(f421_library)')}:
+        c.execute('ALTER TABLE f421_library ADD COLUMN priority INTEGER NOT NULL DEFAULT 0')
     c.commit()
 
 
@@ -113,7 +116,7 @@ def scan_batch(db,call,cfg,now,pause=time.sleep):
     key,sid,owner=cfg;a=owner+':'+sid
     c=db()
     try:
-        rows=c.execute('SELECT app,minutes FROM f421_library WHERE account=? AND visible=1 AND due<=? ORDER BY checked=0 DESC,minutes>0 DESC,due,app LIMIT ?',(a,now,BATCH)).fetchall()
+        rows=c.execute('SELECT app,minutes FROM f421_library WHERE account=? AND visible=1 AND due<=? ORDER BY priority DESC,minutes>0 DESC,checked=0 DESC,minutes DESC,due,app LIMIT ?',(a,now,BATCH)).fetchall()
     finally:c.close()
     for app,mins in rows:
         # Use the request start time so a delayed result cannot supersede a newer monitor snapshot.
@@ -149,7 +152,7 @@ def scan_batch(db,call,cfg,now,pause=time.sleep):
                 storage.record_steam(c,a,app,result,stamp)
             elif status=='no_achievements' and result is not None:
                 storage.record_steam(c,a,app,result,stamp)
-            c.execute('UPDATE f421_library SET checked=?,due=?,status=?,schema_total=COALESCE(?,schema_total) WHERE account=? AND app=?',(now,now+delay,status,schema,a,app));m=meta(c,a);m.update(stats_error='',stats_pause=0);put_meta(c,a,m);c.commit()
+            c.execute('UPDATE f421_library SET checked=?,due=?,status=?,priority=0,schema_total=COALESCE(?,schema_total) WHERE account=? AND app=?',(now,now+delay,status,schema,a,app));m=meta(c,a);m.update(stats_error='',stats_pause=0);put_meta(c,a,m);c.commit()
         finally:c.close()
         pause(.5)
     return bool(rows)
@@ -165,8 +168,22 @@ def action(db,uid,req,now=None):
         if op=='refresh':
             c.execute('BEGIN IMMEDIATE');m=meta(c,a)
             if now-m.get('manual',0)>=REFRESH_COOLDOWN:
-                m.update(manual=now,next=0,requested=True);put_meta(c,a,m);c.commit();WAKE.set();return 200,{'ok':True,'queued':True}
+                m.update(manual=now,next=0,requested=True)
+                # Retry previously unconfirmed games, but not fresh failures or API-wide cooldowns.
+                c.execute("UPDATE f421_library SET due=MIN(due,?) WHERE account=? AND visible=1 AND status IN ('unavailable','schema_only','pending') AND checked<=?",(now,a,now-1200))
+                put_meta(c,a,m);c.commit();WAKE.set();return 200,{'ok':True,'queued':True}
             c.rollback();return 200,{'ok':True,'queued':False,'retry_after':max(0,REFRESH_COOLDOWN-now+m.get('manual',0))}
+        if op=='verify':
+            app=str(req.get('appid',''))
+            if not re.fullmatch(r'[1-9]\d{0,9}',app):return 400,{'ok':False,'error':'Некорректный AppID'}
+            c.execute('BEGIN IMMEDIATE')
+            row=c.execute('SELECT checked,priority FROM f421_library WHERE account=? AND app=? AND visible=1',(a,app)).fetchone()
+            if not row:c.rollback();return 404,{'ok':False,'error':'Игра не найдена в библиотеке'}
+            if row[1]:c.rollback();return 200,{'ok':True,'queued':True,'already_queued':True}
+            if row[0] and now-row[0]<REFRESH_COOLDOWN:
+                c.rollback();return 200,{'ok':True,'queued':False,'retry_after':REFRESH_COOLDOWN-now+row[0]}
+            c.execute('UPDATE f421_library SET priority=1,due=? WHERE account=? AND app=?',(now,a,app))
+            c.commit();WAKE.set();return 200,{'ok':True,'queued':True}
         if op=='detail':
             app=str(req.get('appid',''))
             if not re.fullmatch(r'[1-9]\d{0,9}',app) or not c.execute('SELECT 1 FROM f421_library WHERE account=? AND app=?',(a,app)).fetchone():return 404,{'ok':False,'error':'Игра не найдена в библиотеке'}
@@ -174,7 +191,7 @@ def action(db,uid,req,now=None):
             return 200,{'ok':True,'achievements':snap.get('achievements',[]),'total':snap.get('total'),'earned':snap.get('earned'),'updated':snap.get('achAt',stamp)}
         if op!='list':return 400,{'ok':False,'error':'Неизвестное действие'}
         m=meta(c,a)
-        rows=c.execute('SELECT app,name,minutes,recent,last_played,icon,visible,checked,status,schema_total FROM f421_library WHERE account=? ORDER BY name COLLATE NOCASE,app',(a,)).fetchall()
+        rows=c.execute('SELECT app,name,minutes,recent,last_played,icon,visible,checked,status,schema_total,priority FROM f421_library WHERE account=? ORDER BY name COLLATE NOCASE,app',(a,)).fetchall()
         # Build links by the existing AppID rules; exact titles and known variants only.
         owned={r[0]:{'name':r[1]} for r in rows if r[6]};_,state=storage.read_state(c,owner)
         linked={}
@@ -182,10 +199,10 @@ def action(db,uid,req,now=None):
             app=storage.app_for(c,a,item) or steam_monitor.choose(item,owned)
             if app:linked.setdefault(app,{'id':item['id'],'status':item.get('status','queue')})
         items=[]
-        for app,name,mins,recent,last,icon,visible,checked,status,schema in rows:
+        for app,name,mins,recent,last,icon,visible,checked,status,schema,priority in rows:
             snap,stamp=storage.steam_snapshot(c,a,app);total=snap.get('total');earned=snap.get('earned')
-            items.append({'appid':app,'name':name,'minutes':mins,'recent':recent,'last_played':last,'icon':icon,'visible':bool(visible),'checked':checked,'status':status,'schema_total':schema,'earned':earned,'total':total,'perfect':storage.steam_perfect(snap),'updated':snap.get('achAt',stamp) if total is not None else None,'linked':linked.get(app)})
-        return 200,{'ok':True,'items':items,'last':m.get('last'), 'next':m.get('next'), 'error':m.get('error',''),'stats_error':m.get('stats_error',''),'requested':m.get('requested',False),'steamid':sid}
+            items.append({'appid':app,'name':name,'minutes':mins,'recent':recent,'last_played':last,'icon':icon,'visible':bool(visible),'checked':checked,'status':status,'queued':bool(priority),'schema_total':schema,'earned':earned,'total':total,'perfect':storage.steam_perfect(snap),'updated':snap.get('achAt',stamp) if total is not None else None,'linked':linked.get(app)})
+        return 200,{'ok':True,'items':items,'last':m.get('last'), 'next':m.get('next'), 'error':m.get('error',''),'stats_error':m.get('stats_error',''),'stats_pause':m.get('stats_pause',0),'requested':m.get('requested',False),'steamid':sid}
     finally:c.close()
 
 

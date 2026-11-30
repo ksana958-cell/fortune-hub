@@ -190,14 +190,15 @@ def steam_snapshot(c,account,app):
 
 def record_steam(c,account,app,result,stamp):
     old,updated=steam_snapshot(c,account,app)
-    if updated>stamp:return # slow request must not overwrite newer observation
     merged=dict(old)
-    if result.get('hours') is not None:merged['hours']=result['hours']
-    if result.get('total') is not None and isinstance(result.get('achievements'),list) and (result['total']>0 or not old.get('total')):
+    # Library and monitor may observe different fields concurrently. Compare timestamps per field.
+    if result.get('hours') is not None and stamp>=old.get('hoursAt',updated if 'hours' in old else 0):
+        merged['hours']=result['hours'];merged['hoursAt']=stamp
+    if result.get('total') is not None and isinstance(result.get('achievements'),list) and (result['total']>0 or not old.get('total')) and stamp>=old.get('achAt',updated if 'total' in old else 0):
         for k in ('total','earned','achievements'):merged[k]=result[k]
         merged['achAt']=stamp
-    if merged:
-        c.execute('INSERT OR REPLACE INTO f42_steam VALUES(?,?,?,?)',(account,app,dump(merged),stamp))
+    if merged!=old:
+        c.execute('INSERT OR REPLACE INTO f42_steam VALUES(?,?,?,?)',(account,app,dump(merged),max(updated,stamp)))
         fields=('hours','earned','total');before={k:old.get(k) for k in fields};after={k:merged.get(k) for k in fields}
         if before!=after:event(c,account.split(':',1)[0],'steam_observation','games',None,{'appid':app,'before':before,'after':after,'baseline':not bool(old)})
 

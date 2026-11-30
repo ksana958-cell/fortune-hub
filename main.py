@@ -51,6 +51,7 @@ from urllib.parse import parse_qsl, urlencode
 from threading import Lock
 import steam_monitor
 import storage
+import steam_library
 
 DATA = Path(os.getenv('DATA_DIR', str(BASE / 'data')))
 DB = DATA / 'fortune-v4.sqlite3'
@@ -85,7 +86,7 @@ def sync_action(uid, req):
 
 def steam_call(path, **params):
     url='https://api.steampowered.com/'+path+'?'+urlencode(params)
-    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.2'}),timeout=10) as r: return json.load(r)
+    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.2.1'}),timeout=10) as r: return json.load(r)
 
 def steam_action(uid,req):
     key=os.getenv('STEAM_API_KEY','').strip(); sid=os.getenv('STEAM_ID64','').strip(); owner=os.getenv('STEAM_OWNER_ID','').strip()
@@ -128,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout=30
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/sync','/api/steam','/api/steam-monitor'):
+        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library'):
             self.send_error(404);return
         try:
             length=int(self.headers.get('Content-Length','0'))
@@ -140,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
         try:
-            status,data=sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_action(uid,req)
+            status,data=sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
             self.reply_json(status,data)
         except Exception as exc:
             log.error('API %s: %s',path,type(exc).__name__)
@@ -178,7 +179,9 @@ class Handler(BaseHTTPRequestHandler):
                 for name in ('app.js','app.css','foundation.js'):
                     if not (BASE/name).stat().st_size:raise ValueError(name)
                 c=db_open()
-                try:c.execute('SELECT 1 FROM f42_users LIMIT 1').fetchone()
+                try:
+                    c.execute('SELECT 1 FROM f42_users LIMIT 1').fetchone()
+                    c.execute('SELECT 1 FROM f421_library LIMIT 1').fetchone()
                 finally:c.close()
             except (OSError, ValueError,sqlite3.Error):
                 self.send_error(503, 'Mini App HTML unavailable')
@@ -190,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js') and url.query=='v=42' else 'no-store')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js') and url.query=='v=421' else 'no-store')
         if path in ('/app.js','/app.css','/foundation.js'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')
@@ -269,6 +272,9 @@ def main():
         raise SystemExit(f'Mini App HTML missing or invalid: {HTML_PATH}: {exc}. Upload index.html next to main.py and rebuild.') from None
     log.info('Mini App HTML ready: %s (%d bytes)', HTML_PATH, len(page))
     storage.initialize(DB)
+    c=db_open()
+    try:steam_library.initialize(c)
+    finally:c.close()
     # Migrate existing users before serving or starting monitor. Failure leaves legacy rows intact.
     if TOKEN:
         c=db_open()
@@ -285,6 +291,7 @@ def main():
     Thread(target=backup_loop, daemon=True).start()
     Thread(target=poll, daemon=True).start()
     Thread(target=steam_monitor.loop, args=(db_open,steam_call,telegram), daemon=True).start()
+    Thread(target=steam_library.loop, args=(db_open,steam_call), daemon=True).start()
     server.serve_forever()
 
 if __name__ == '__main__':

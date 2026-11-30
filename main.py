@@ -86,8 +86,7 @@ def db_open():
 def sync_action(uid, req):
     conn=db_open()
     try:
-        if req.get('action')=='put' and conn.execute("SELECT 1 FROM sqlite_master WHERE name='f431_anime_config'").fetchone() and req.get('protocol')!=431:return 409,{'ok':False,'error':'Обнови Mini App до 4.3.1'}
-        if req.get('action')=='put' and req.get('protocol') not in (43,431) and conn.execute("SELECT 1 FROM sqlite_master WHERE name='f43_version'").fetchone():return 409,{'ok':False,'error':'Обнови Mini App до 4.3'}
+        if req.get('action')=='put' and req.get('protocol')!=433:return 409,{'ok':False,'error':'Обнови Mini App до 4.3.3'}
         return storage.sync(conn,uid,req,TOKEN)
     finally:conn.close()
 
@@ -207,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js') and url.query=='v=431' else 'no-store')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js') and url.query=='v=433' else 'no-store')
         if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')

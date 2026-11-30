@@ -119,8 +119,10 @@ def normalize(c,uid,state,secret):
             lib=item.get('library')
             if lib is not None:
                 if not isinstance(lib,dict) or not isinstance(lib.get('meta',{}),dict) or len(dump(lib).encode())>60000:raise Invalid('Некорректные метаданные библиотеки')
-                for flag in ('wheel','favorite','archived'):
+                for flag in ('wheel','favorite','archived','deleted'):
                     if flag in lib and type(lib[flag]) is not bool:raise Invalid('Некорректный статус библиотеки')
+                if lib.get('deleted'):
+                    lib['archived']=True;lib['wheel']=False
             ax=item.get('anixart')
             if ax is not None:
                 if cat!='anime' or not isinstance(ax,dict) or not re.fullmatch(r'[a-f0-9]{64}',str(ax.get('key',''))) or ax.get('status') not in ('planned','watching','completed','paused','dropped','none'):raise Invalid('Некорректная запись Anixart')
@@ -322,6 +324,7 @@ def journal(c,uid,before,after):
             p=a.get(ident)
             if p is None:event(c,uid,'added',cat,ident,{'name':x['name']});continue
             if p.get('status')!=x.get('status'):event(c,uid,'status',cat,ident,{'name':x['name'],'from':p.get('status'),'to':x.get('status')})
+            if bool((p.get('library') or {}).get('deleted'))!=bool((x.get('library') or {}).get('deleted')):event(c,uid,'trashed' if x['library'].get('deleted') else 'restored',cat,ident,{'name':x['name']})
             if p.get('name')!=x.get('name'):event(c,uid,'renamed',cat,ident,{'from':p.get('name'),'to':x.get('name')})
             if cat!='games' and p.get('watch')!=x.get('watch'):
                 def counts(t):return {str(z.get('id')):{'seen':z.get('seen',0),'total':z.get('total',0),'name':z.get('name','')} for z in (t.get('watch') or {}).get('seasons',[]) if isinstance(z,dict)}
@@ -352,7 +355,7 @@ def inline_media(c,uid,state):
 
 def sync(c,uid,req,secret):
     action=req.get('action')
-    if req.get('protocol') not in (42,43,431):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
+    if req.get('protocol') not in (42,43,431,433):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
     existing=c.execute('SELECT 1 FROM f42_users WHERE uid=?',(uid,)).fetchone()
     c.execute('BEGIN' if existing and action in ('get','activity','backup') else 'BEGIN IMMEDIATE')
     try:
@@ -371,7 +374,7 @@ def sync(c,uid,req,secret):
                 c.commit();return 409,{'ok':False,'error':'Конфликт версий: другая копия уже записана'}
             # Validate entire write before replacing anything.
             s=normalize(c,uid,req.get('state'),secret);s=user_fields(c,uid,s,old)
-            if req.get('protocol') in (43,431):
+            if req.get('protocol') in (43,431,433):
                 if duplicate_catalog_keys(s)-duplicate_catalog_keys(old):raise Invalid('Один источник уже связан с другой карточкой')
                 s=attach_ratings(s)
             if old is not None and s==old:result={'ok':True,'rev':rev,'state':project(c,uid,old)}

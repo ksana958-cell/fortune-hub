@@ -8,3 +8,5 @@
 .gl-credit a{color:inherit}.gl-hero{background:radial-gradient(ellipse at 87% 35%,color-mix(in srgb,var(--accent) 18%,transparent),transparent 58%),var(--panel)}.gl-hero::after{content:'▤';text-shadow:6px 6px 0 var(--line)}
 
 .gl-art .gl-placeholder{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--accent);opacity:.65;font-size:32px}.gl-placeholder small{font-size:10px;font-weight:400;letter-spacing:.08em}.gl-art img{background:var(--panel)}
+
+button.gl-danger{color:var(--text);border-color:#b65358;background:#b6535822}button.gl-danger:hover{background:#b6535844}

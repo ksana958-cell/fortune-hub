@@ -110,7 +110,7 @@ def merge(state,rows,mode,baseline=False,source='csv'):
             if not baseline and r['status']=='completed':res['completed']+=1
             if not baseline and r['status']=='planned':res['planned']+=1
         if r['status']!='planned':l['wheel']=False
-        elif not l.get('archived') and (mode=='all' or mode=='new' and not baseline and (created or not old)):
+        elif not l.get('archived') and not l.get('deleted') and (mode=='all' or mode=='new' and not baseline and (created or not old)):
             
             if x['status']=='queue':l['wheel']=True
         if not baseline and a.get('rating')!=old.get('rating') and a.get('rating') is not None:res['ratings']+=1

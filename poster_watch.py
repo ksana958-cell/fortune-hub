@@ -16,7 +16,7 @@ def identity(x):
     m=x.get('library',{}).get('meta',{});a=x.get('anixart') or {}
     return hashlib.sha256(storage.dump([x.get('name'),a.get('original'),m.get('source'),m.get('id')]).encode()).hexdigest()
 def items(c,uid):
-    return [storage.load(r[0]) for r in c.execute("SELECT payload FROM f42_items WHERE uid=? AND cat='anime' ORDER BY pos",(uid,))]
+    return [x for r in c.execute("SELECT payload FROM f42_items WHERE uid=? AND cat='anime' ORDER BY pos",(uid,)) if not (x:=storage.load(r[0])).get('library',{}).get('deleted')]
 def existing(x):return bool(x.get('library',{}).get('meta',{}).get('poster'))
 def settings(c,uid):
     return c.execute('SELECT enabled,next,error FROM f432_poster_config WHERE uid=?',(uid,)).fetchone() or (1,0,'')
@@ -111,7 +111,7 @@ def tick(db_open,uid,fetch=lookup,now=None):
         r=c.execute("SELECT payload FROM f42_items WHERE uid=? AND cat='anime' AND id=?",(uid,candidate['id'])).fetchone()
         if r and enabled:
             latest=storage.load(r[0])
-            if identity(latest)==ident and not existing(latest):
+            if identity(latest)==ident and not existing(latest) and not latest.get('library',{}).get('deleted'):
                 c.execute('INSERT OR REPLACE INTO f432_posters VALUES(?,?,?,?,?,?,?,?,?)',(uid,candidate['id'],ident,state,poster,sid,reason,attempts,now+(86400 if failure and attempts>=3 else wait)))
                 put_config(c,uid,True,now+wait if failure else 0,reason if failure else '')
         c.commit();return True

@@ -364,7 +364,7 @@ def inline_media(c,uid,state):
 
 def sync(c,uid,req,secret):
     action=req.get('action')
-    if req.get('protocol') not in (42,43,431,433,434):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
+    if req.get('protocol') not in (42,43,431,433,434,440):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
     existing=c.execute('SELECT 1 FROM f42_users WHERE uid=?',(uid,)).fetchone()
     c.execute('BEGIN' if existing and action in ('get','activity','backup') else 'BEGIN IMMEDIATE')
     try:
@@ -383,7 +383,7 @@ def sync(c,uid,req,secret):
                 c.commit();return 409,{'ok':False,'error':'Конфликт версий: другая копия уже записана'}
             # Validate entire write before replacing anything.
             s=normalize(c,uid,req.get('state'),secret);s=user_fields(c,uid,s,old)
-            if req.get('protocol') in (43,431,433,434):
+            if req.get('protocol') in (43,431,433,434,440):
                 if duplicate_catalog_keys(s)-duplicate_catalog_keys(old):raise Invalid('Один источник уже связан с другой карточкой')
                 s=attach_ratings(s)
             if old is not None and s==old:result={'ok':True,'rev':rev,'state':project(c,uid,old)}

@@ -47,7 +47,7 @@ def setmeta(c,account,m):
 
 def items_for(c,owner):
     _,state=storage.read_state(c,owner)
-    return state['categories']['games']['items'] if state is not None else None
+    return [x for x in state['categories']['games']['items'] if not (x.get('library') or {}).get('archived') and ((x.get('library') or {}).get('wheel',True) or x.get('status') in ('current','done'))] if state is not None else None
 
 def choose(item,owned):
     g=item.get('game') or {}; app=str(g.get('appId') or '')

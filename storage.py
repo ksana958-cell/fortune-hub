@@ -116,6 +116,11 @@ def normalize(c,uid,state,secret):
         for item in a['items']:
             if not isinstance(item,dict) or not isinstance(item.get('id'),str) or not ID.fullmatch(item['id']) or item['id'] in seen or not isinstance(item.get('name'),str) or not item['name'].strip() or len(item['name'])>150:raise Invalid('Некорректная карточка или повторяющийся ID')
             seen.add(item['id'])
+            lib=item.get('library')
+            if lib is not None:
+                if not isinstance(lib,dict) or not isinstance(lib.get('meta',{}),dict) or len(dump(lib).encode())>60000:raise Invalid('Некорректные метаданные библиотеки')
+                for flag in ('wheel','favorite','archived'):
+                    if flag in lib and type(lib[flag]) is not bool:raise Invalid('Некорректный статус библиотеки')
             if item.get('game') is not None and not isinstance(item['game'],dict):raise Invalid('Некорректный игровой прогресс')
             if item.get('watch') is not None:
                 w=item['watch']
@@ -133,6 +138,43 @@ def normalize(c,uid,state,secret):
             matches=[x['id'] for x in items if x['name'].strip().casefold()==r['name'].strip().casefold()]
             r['itemId']=matches[0] if len(matches)==1 else ''
     return result
+
+def attach_ratings(state):
+    """Link unambiguous old ratings without claiming they were completed or queueing them."""
+    def norm(x):return ' '.join(x.strip().casefold().split())
+    for r in state['ratings']:
+        cat=r.get('category','series');items=state['categories'][cat]['items']
+        if r.get('itemId') and any(x['id']==r['itemId'] for x in items):continue
+        matches=[x for x in items if norm(x['name'])==norm(r['name'])]
+        if len(matches)==1:r['itemId']=matches[0]['id'];continue
+        if matches or len(items)>=1000 or sum(y.get('category','series')==cat and norm(y['name'])==norm(r['name']) for y in state['ratings'])!=1:continue
+        ident='rating-'+r['id'][:85];n=2
+        while any(x['id']==ident for x in items):ident='rating-'+r['id'][:80]+'-'+str(n);n+=1
+        items.append({'id':ident,'name':r['name'],'status':'queue','library':{'wheel':False,'favorite':False,'archived':False,'meta':{'source':'manual','name':r['name'],'id':''}}});r['itemId']=ident
+    return state
+
+def migrate43(c,uid):
+    # Additive and idempotent. Caller holds write transaction; original revision retained.
+    rev,old=read_state(c,uid)
+    if old is None:return False
+    state=attach_ratings(load(dump(old)))
+    if state==old:return False
+    c.execute('INSERT OR REPLACE INTO f42_revisions VALUES(?,?,?,?)',(uid,rev,dump(old),nowms()))
+    write_state(c,uid,rev+1,state);event(c,uid,'migration',payload={'from':'4.2.4','to':'4.3','revision':rev});return True
+
+def duplicate_catalog_keys(state):
+    if not state:return set()
+    seen=set();dupes=set()
+    for cat in CATS:
+        for item in state['categories'][cat]['items']:
+            m=(item.get('library') or {}).get('meta') or {};source=m.get('source');ident=m.get('id');keys=[]
+            if isinstance(source,str) and source!='manual' and isinstance(ident,str) and ident:keys.append((cat,source,ident))
+            app=(item.get('game') or {}).get('appId') if cat=='games' else None
+            if app and isinstance(app,(str,int)):keys.append((cat,'steam',str(app)))
+            for k in set(keys):
+                if k in seen:dupes.add(k)
+                seen.add(k)
+    return dupes
 
 def read_state(c,uid):
     row=c.execute('SELECT rev,tab FROM f42_users WHERE uid=?',(uid,)).fetchone()
@@ -206,6 +248,8 @@ def record_steam(c,account,app,result,stamp):
         merged['hours']=result['hours'];merged['hoursAt']=stamp
     if result.get('total') is not None and isinstance(result.get('achievements'),list) and (result['total']>0 or not old.get('total')) and stamp>=old.get('achAt',updated if 'total' in old else 0):
         for k in ('total','earned','achievements'):merged[k]=result[k]
+        for k in ('source','schema_total'):
+            if k in result:merged[k]=result[k]
         merged['achAt']=stamp
     if merged!=old:
         c.execute('INSERT OR REPLACE INTO f42_steam VALUES(?,?,?,?)',(account,app,dump(merged),max(updated,stamp)))
@@ -219,6 +263,11 @@ def steam_perfect(snap):
             and all(isinstance(a,dict) and a.get('done') is True and isinstance(a.get('key'),str) and a['key'] for a in ach)
             and len({a['key'] for a in ach})==total)
 
+def schema_conflict(c,account,app,snap):
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='f421_library'").fetchone():return False
+    row=c.execute('SELECT status,schema_total FROM f421_library WHERE account=? AND app=?',(account,app)).fetchone()
+    return bool(row and row[0]=='schema_only' and row[1] and row[1]!=snap.get('total'))
+
 def project(c,uid,state):
     if state is None:return None
     s=load(dump(state));account=account_for(uid);owned=library_owned(c,account) if account else {}
@@ -231,7 +280,7 @@ def project(c,uid,state):
         snap,stamp=steam_snapshot(c,account,app)
         if 'hours' in snap:g['hours']=snap['hours']
         if isinstance(snap.get('achievements'),list) and 'total' in snap:
-            g.update(total=snap['total'],earned=snap['earned'],achievements=snap['achievements'],steamVerified=True,steamPerfect=steam_perfect(snap),steamAt=snap.get('achAt') or stamp or g.get('steamAt') or 0)
+            g.update(total=snap['total'],earned=snap['earned'],achievements=snap['achievements'],steamVerified=True,steamPerfect=steam_perfect(snap) and not schema_conflict(c,account,app,snap),steamAt=snap.get('achAt') or stamp or g.get('steamAt') or 0)
     return s
 
 def user_fields(c,uid,incoming,old):
@@ -292,7 +341,7 @@ def inline_media(c,uid,state):
 
 def sync(c,uid,req,secret):
     action=req.get('action')
-    if req.get('protocol')!=42:return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
+    if req.get('protocol') not in (42,43):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
     existing=c.execute('SELECT 1 FROM f42_users WHERE uid=?',(uid,)).fetchone()
     c.execute('BEGIN' if existing and action in ('get','activity','backup') else 'BEGIN IMMEDIATE')
     try:
@@ -311,6 +360,9 @@ def sync(c,uid,req,secret):
                 c.commit();return 409,{'ok':False,'error':'Конфликт версий: другая копия уже записана'}
             # Validate entire write before replacing anything.
             s=normalize(c,uid,req.get('state'),secret);s=user_fields(c,uid,s,old)
+            if req.get('protocol')==43:
+                if duplicate_catalog_keys(s)-duplicate_catalog_keys(old):raise Invalid('Один источник уже связан с другой карточкой')
+                s=attach_ratings(s)
             if old is not None and s==old:result={'ok':True,'rev':rev,'state':project(c,uid,old)}
             else:
                 if old is not None:

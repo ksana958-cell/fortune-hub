@@ -52,6 +52,8 @@ from threading import Lock
 import steam_monitor
 import storage
 import steam_library
+import catalog
+from steam_queue import SteamQueue
 
 DATA = Path(os.getenv('DATA_DIR', str(BASE / 'data')))
 DB = DATA / 'fortune-v4.sqlite3'
@@ -81,12 +83,16 @@ def db_open():
 
 def sync_action(uid, req):
     conn=db_open()
-    try:return storage.sync(conn,uid,req,TOKEN)
+    try:
+        if req.get('action')=='put' and req.get('protocol')!=43 and conn.execute("SELECT 1 FROM sqlite_master WHERE name='f43_version'").fetchone():return 409,{'ok':False,'error':'Обнови Mini App до 4.3'}
+        return storage.sync(conn,uid,req,TOKEN)
     finally:conn.close()
 
-def steam_call(path, **params):
+def _steam_call(path, **params):
     url='https://api.steampowered.com/'+path+'?'+urlencode(params)
-    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.2.4'}),timeout=10) as r: return json.load(r)
+    with urlopen(Request(url,headers={'User-Agent':'FortuneHub/4.3'}),timeout=10) as r: return json.load(r)
+
+steam_call=SteamQueue(_steam_call)
 
 def steam_action(uid,req):
     key=os.getenv('STEAM_API_KEY','').strip(); sid=os.getenv('STEAM_ID64','').strip(); owner=os.getenv('STEAM_OWNER_ID','').strip()
@@ -124,11 +130,16 @@ def steam_action(uid,req):
         STEAM_CACHE[app]=(now,result)
     return 200,result
 
+def catalog_action(uid,req):
+    owner=os.getenv('CATALOG_OWNER_ID','').strip() or os.getenv('STEAM_OWNER_ID','').strip()
+    if owner and uid!=owner:return 403,{'ok':False,'error':'Внешние каталоги доступны владельцу бота'}
+    return catalog.action(req)
+
 class Handler(BaseHTTPRequestHandler):
     timeout=30
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library'):
+        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog'):
             self.send_error(404);return
         try:
             length=int(self.headers.get('Content-Length','0'))
@@ -140,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
         try:
-            status,data=sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
+            status,data=catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
             self.reply_json(status,data)
         except Exception as exc:
             log.error('API %s: %s',path,type(exc).__name__)
@@ -162,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(503, 'Mini App HTML unavailable; check index.html')
                 return
             kind = 'text/html; charset=utf-8'
-        elif path in ('/app.js','/app.css','/foundation.js'):
+        elif path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css'):
             file=BASE/path[1:];compressed='gzip' in self.headers.get('Accept-Encoding','').lower()
             data=static_bytes(path[1:],file.stat().st_mtime_ns,compressed)
             kind='text/css; charset=utf-8' if path.endswith('.css') else 'text/javascript; charset=utf-8'
@@ -175,12 +186,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/health':
             try:
                 read_page()
-                for name in ('app.js','app.css','foundation.js'):
+                for name in ('app.js','app.css','foundation.js','library43.js','library43.css'):
                     if not (BASE/name).stat().st_size:raise ValueError(name)
                 c=db_open()
                 try:
                     c.execute('SELECT 1 FROM f42_users LIMIT 1').fetchone()
                     c.execute('SELECT 1 FROM f421_library LIMIT 1').fetchone()
+                    c.execute('SELECT 1 FROM f43_version LIMIT 1').fetchone()
                 finally:c.close()
             except (OSError, ValueError,sqlite3.Error):
                 self.send_error(503, 'Mini App HTML unavailable')
@@ -192,8 +204,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js') and url.query=='v=422' else 'no-store')
-        if path in ('/app.js','/app.css','/foundation.js'):self.send_header('Vary','Accept-Encoding')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css') and url.query=='v=430' else 'no-store')
+        if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -265,12 +277,16 @@ def backup_loop():
 def main():
     try:
         page = read_page()
-        for name in ('app.js','app.css','foundation.js'):
+        for name in ('app.js','app.css','foundation.js','library43.js','library43.css'):
             if not (BASE/name).stat().st_size:raise ValueError(name+' is empty')
     except (OSError, ValueError) as exc:
         raise SystemExit(f'Mini App HTML missing or invalid: {HTML_PATH}: {exc}. Upload index.html next to main.py and rebuild.') from None
     log.info('Mini App HTML ready: %s (%d bytes)', HTML_PATH, len(page))
     storage.initialize(DB)
+    snapshot=DATA/'fortune-before-4.3.sqlite3'
+    if not snapshot.exists():storage.backup_database(DB,snapshot)
+    c=db_open()
+    c.execute('CREATE TABLE IF NOT EXISTS f43_version(version INTEGER PRIMARY KEY)');c.execute('INSERT OR IGNORE INTO f43_version VALUES(43)');c.commit();c.close()
     c=db_open()
     try:steam_library.initialize(c)
     finally:c.close()
@@ -284,7 +300,14 @@ def main():
                 except Exception as exc:
                     c.rollback();log.error('Migration blocked for one collection: %s; legacy data retained',type(exc).__name__)
         finally:c.close()
-    log.info('Foundation storage ready (schema 42)')
+    c=db_open()
+    try:
+        for (uid,) in c.execute('SELECT uid FROM f42_users').fetchall():
+            c.execute('BEGIN IMMEDIATE')
+            try:storage.migrate43(c,uid);c.commit()
+            except Exception:c.rollback();raise
+    finally:c.close()
+    log.info('Foundation storage ready (schema 43-compatible)')
     server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
     log.info('HTTP listening on 0.0.0.0:%s', PORT)
     Thread(target=backup_loop, daemon=True).start()

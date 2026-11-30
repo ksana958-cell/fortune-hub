@@ -54,6 +54,7 @@ import storage
 import steam_library
 import catalog
 import anime_watch
+import poster_watch
 from steam_queue import SteamQueue
 
 DATA = Path(os.getenv('DATA_DIR', str(BASE / 'data')))
@@ -141,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout=30
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog','/api/anime-watch'):
+        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog','/api/anime-watch','/api/posters'):
             self.send_error(404);return
         try:
             length=int(self.headers.get('Content-Length','0'))
@@ -153,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
         try:
-            status,data=anime_watch.action(db_open,uid,req,TOKEN) if path=='/api/anime-watch' else catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
+            status,data=poster_watch.action(db_open,uid,req) if path=='/api/posters' else anime_watch.action(db_open,uid,req,TOKEN) if path=='/api/anime-watch' else catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
             self.reply_json(status,data)
         except Exception as exc:
             log.error('API %s: %s',path,type(exc).__name__)
@@ -291,6 +292,7 @@ def main():
     if not snapshot431.exists():storage.backup_database(DB,snapshot431)
     c=db_open()
     anime_watch.tables(c)
+    poster_watch.tables(c)
     c.execute('CREATE TABLE IF NOT EXISTS f43_version(version INTEGER PRIMARY KEY)');c.execute('INSERT OR IGNORE INTO f43_version VALUES(43)');c.commit();c.close()
     c=db_open()
     try:steam_library.initialize(c)
@@ -320,6 +322,7 @@ def main():
     Thread(target=steam_monitor.loop, args=(db_open,steam_call,telegram), daemon=True).start()
     Thread(target=steam_library.loop, args=(db_open,steam_call), daemon=True).start()
     Thread(target=anime_watch.loop, args=(db_open,TOKEN), daemon=True).start()
+    Thread(target=poster_watch.loop, args=(db_open,), daemon=True).start()
     server.serve_forever()
 
 if __name__ == '__main__':

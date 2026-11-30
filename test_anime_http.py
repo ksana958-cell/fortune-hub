@@ -18,7 +18,7 @@ class AnimeHTTPTest(unittest.TestCase):
    with patch.object(main,'TOKEN',TOKEN),patch.object(main,'DB',db),patch.dict(os.environ,{'STEAM_OWNER_ID':UID,'ANIXART_OWNER_ID':UID,'ANIXART_PUBLIC_SYNC':'0'}):
     server=main.ThreadingHTTPServer(('127.0.0.1',0),main.Handler);t=threading.Thread(target=server.serve_forever,daemon=True);t.start();base='http://127.0.0.1:'+str(server.server_port)
     def post(path,data,auth=init):
-     r=Request(base+path,data=json.dumps({'initData':auth,'protocol':433,**data}).encode(),headers={'Content-Type':'application/json'})
+     r=Request(base+path,data=json.dumps({'initData':auth,'protocol':434,**data}).encode(),headers={'Content-Type':'application/json'})
      try:
       with urlopen(r,timeout=10) as f:return f.status,json.load(f)
      except HTTPError as e:return e.code,json.load(e)

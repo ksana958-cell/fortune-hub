@@ -1,3 +1,16 @@
+# Fortune Hub 4.3.4 — Library & Rating Polish
+
+## Upgrade from 4.3.3
+
+Export your collection and download a full BotHost database backup. Close the Mini App on every device. Replace the repository files with the contents of the ZIP and rebuild. Keep `/app/data`, Dockerfile, domain, port and all existing environment variables. No new dependencies, keys or SQL schema migration. Protocol 434 rejects older client writes; reopen all sessions. The existing backup/rollback procedures remain applicable; restore a matching pre-upgrade backup before downgrading, because older clients do not retain external poster links on rating cards.
+
+- Open any game, anime or TV series in the library → **★ В рейтинг** → choose one of the six existing tiers → save. The title and available poster are used automatically; existing ratings are updated by stable item ID, preserving custom covers and labels. Cancelling does not add a work or a rating. A Steam-only work is linked to the personal collection on save (not to the wheel). A missing cover remains a placeholder. Rating does not mark a work completed or modify progress. Manual creation/editing remains available; the rating toolbar also opens the correct library category.
+- Shared responsive work detail: hero artwork, compact title and status, progress section, collection actions, collapsed descriptions, management and sources; Minecraft font for headings, readable standard font for descriptions and buttons. Missing backdrop does not consume empty banner space. Delete/rename/archive, provider verification and manual anime poster replacement remain available. On narrow screens the two columns stack. Themes are unchanged.
+- External rating poster references are validated HTTPS URLs; the server does not fetch arbitrary URLs. Local uploads retain the existing media store and portable backup behavior. External links remain links in backups; their future availability depends on the source. PNG export uses anonymous CORS for remote images; if a CDN rejects it, the PNG still contains the card title and export reports the missing images. A manual uploaded cover remains available as a fallback.
+- Tests: `python -m unittest discover -v`, `node test_library43.js`, `node test_client.js`, `node test_hall_client.js`, `node test_anime431.js`. Offline Chromium smoke test with simulated local storage and image responses: `python browser_smoke434.py` (optional Playwright, Chromium and Pillow). No actual Steam, Anixart, TMDB or Telegram account access used. Real BotHost rollout/Telegram WebView not verified.
+
+---
+
 # Fortune Hub 4.3.1 — Anime Chronicles
 
 ## Upgrade from 4.3 (BotHost)

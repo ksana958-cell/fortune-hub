@@ -3,6 +3,7 @@ All writes use SQLite transactions; media is content-addressed, owner-scoped.
 """
 import base64, binascii, hashlib, hmac, json, os, re, sqlite3, time
 from pathlib import Path
+from urllib.parse import urlsplit
 from threading import Lock
 
 CATS=('games','anime','series')
@@ -140,7 +141,15 @@ def normalize(c,uid,state,secret):
     for r in result['ratings']:
         if not isinstance(r,dict) or not isinstance(r.get('id'),str) or not ID.fullmatch(r['id']) or r['id'] in seen or not isinstance(r.get('name'),str) or not r['name'].strip() or len(r['name'])>150 or type(r.get('tier')) is not int or not 0<=r['tier']<=5:raise Invalid('Некорректная карточка рейтинга')
         seen.add(r['id']);cat=r.get('category','series');r['category']=cat if cat in CATS else 'series'
-        r['poster']=media_put(c,uid,r.get('poster',''),secret)
+        poster=r.get('poster','')
+        # External catalogue posters are references only: never fetched by the server.
+        if isinstance(poster,str) and poster.startswith('https://'):
+            try:
+                url=urlsplit(poster)
+                if len(poster)>1000 or not url.hostname or url.username is not None or url.password is not None or any(ord(ch)<=32 or ord(ch)==127 for ch in poster) or '\\' in poster:raise ValueError()
+            except ValueError:raise Invalid('Некорректная HTTPS-ссылка на постер') from None
+            r['poster']=poster
+        else:r['poster']=media_put(c,uid,poster,secret)
         items=result['categories'][r['category']]['items'];valid={x['id'] for x in items}
         # Never merge independent cards or ambiguous names. Preserve a valid explicit link.
         if r.get('itemId') and r.get('itemId') not in valid:
@@ -355,7 +364,7 @@ def inline_media(c,uid,state):
 
 def sync(c,uid,req,secret):
     action=req.get('action')
-    if req.get('protocol') not in (42,43,431,433):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
+    if req.get('protocol') not in (42,43,431,433,434):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
     existing=c.execute('SELECT 1 FROM f42_users WHERE uid=?',(uid,)).fetchone()
     c.execute('BEGIN' if existing and action in ('get','activity','backup') else 'BEGIN IMMEDIATE')
     try:
@@ -374,7 +383,7 @@ def sync(c,uid,req,secret):
                 c.commit();return 409,{'ok':False,'error':'Конфликт версий: другая копия уже записана'}
             # Validate entire write before replacing anything.
             s=normalize(c,uid,req.get('state'),secret);s=user_fields(c,uid,s,old)
-            if req.get('protocol') in (43,431,433):
+            if req.get('protocol') in (43,431,433,434):
                 if duplicate_catalog_keys(s)-duplicate_catalog_keys(old):raise Invalid('Один источник уже связан с другой карточкой')
                 s=attach_ratings(s)
             if old is not None and s==old:result={'ok':True,'rev':rev,'state':project(c,uid,old)}

@@ -14,3 +14,15 @@
 :root[data-world=overworld] .d44-spinning:not(.no-effects) .wheel-wrap{filter:drop-shadow(0 0 15px #8abc4e99)}:root[data-world=nether] .d44-spinning:not(.no-effects) .wheel-wrap{filter:drop-shadow(0 0 17px #e75a2599)}:root[data-world=end] .d44-spinning:not(.no-effects) .wheel-wrap{filter:drop-shadow(0 0 16px #ab75fd99)}
 :root[data-world=nether] .d44-spinning:not(.no-effects) #wheelPanel{animation:d44ember .85s ease-in-out infinite}:root[data-world=end] .d44-spinning:not(.no-effects) #wheelPanel{animation:d44portal 2.2s ease-in-out infinite}@keyframes d44ember{30%,80%{box-shadow:0 0 19px #e2663788}50%{box-shadow:0 0 5px #f28a3444}}@keyframes d44portal{50%{box-shadow:0 0 26px #ad81f988,inset 0 0 22px #855de94b}}
 @media(prefers-reduced-motion:reduce){.d44-spinning #wheelPanel{animation:none!important}.d44-spinning .wheel-wrap{filter:none!important}}
+
+/* 4.4.1: one top-level Fortune destination; three local category controls. */
+.tabs{grid-template-columns:repeat(4,minmax(0,1fr))!important}
+.fortune-categories{display:flex;align-items:center;gap:14px;margin:0 0 14px;padding:0 2px;min-width:0}
+.fortune-caption{font-family:system-ui,sans-serif;font-size:10px;font-weight:750;letter-spacing:1.5px;color:var(--muted);white-space:nowrap}
+.fortune-switch{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px;border:1px solid var(--line);border-radius:13px;background:var(--panel);width:min(100%,390px);min-width:0}
+.fortune-switch .tab{min-height:36px;padding:6px 10px;display:flex;flex-direction:row;gap:7px;border-radius:9px;font-size:13px;font-family:system-ui,sans-serif;line-height:1.2;white-space:nowrap!important;box-shadow:none!important;letter-spacing:0}
+.fortune-switch .tab span{display:grid;place-items:center;margin:0!important}
+.fortune-switch .tab svg{width:17px;height:17px}
+.fortune-switch .tab.active{box-shadow:0 1px 3px #0001!important}
+@media(max-width:760px){.fortune-categories{padding:0;margin-bottom:12px;gap:0}.fortune-caption{display:none}.fortune-switch{width:100%}.fortune-switch .tab{min-height:39px;font-size:12px!important;padding:7px 4px!important;gap:6px}.tabs .tab{font-size:clamp(10px,2.7vw,12px)!important;min-height:50px!important}.tabs .tab span svg{width:19px;height:19px}}
+@media(prefers-reduced-motion:reduce){.fortune-switch .tab{transition:none}}

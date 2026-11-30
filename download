@@ -1,9 +1,8 @@
-.git
 .env
 .env.*
-__pycache__
+__pycache__/
 *.pyc
-
 data/
-*.sqlite3
-*.sqlite3-*
+
+Anixart_Bookmarks*.csv
+*.sqlite3*

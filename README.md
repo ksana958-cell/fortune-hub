@@ -1,117 +1,23 @@
-"""Fortune Hub: HTTP mini app + Telegram long polling. Python 3.11, stdlib only."""
-import json
-import logging
-import os
-from pathlib import Path
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
-from time import sleep
-from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
-from urllib.error import HTTPError
+# Fortune Hub 3.0.2 · Pixel Edition
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
-log = logging.getLogger('fortune')
-BASE = Path(__file__).resolve().parent
-TOKEN = os.getenv('BOT_TOKEN') or os.getenv('TELEGRAM_BOT_TOKEN') or os.getenv('API_TOKEN')
-PORT = int(os.getenv('PORT', '3000'))
+Telegram Mini App: три независимых колеса, списки, прогресс, история, рейтинг сериалов, резервные копии. Сервер Python 3.11 без сторонних зависимостей. Данные хранятся в Telegram CloudStorage (при доступности) и локальном хранилище браузера. Не синхронизируется с TierMaker.
 
-def app_url():
-    for key in ('WEBAPP_URL', 'DOMAIN', 'WEBHOOK_URL'):
-        value = os.getenv(key, '').strip()
-        if not value:
-            continue
-        if '://' not in value:
-            value = 'https://' + value
-        u = urlsplit(value)
-        if u.scheme == 'https' and u.hostname and not u.username and not u.password:
-            return 'https://' + u.netloc + (u.path.rstrip('/') if key == 'WEBAPP_URL' else '') + '/'
-    return None
+## BotHost
+1. Создайте отдельного бота через @BotFather `/newbot`. Не публикуйте токен и не добавляйте его в Git.
+2. Загрузите содержимое этого архива в корень GitHub-репозитория (ветка `main`) или используйте мастер загрузки архива в BotHost, если доступен.
+3. Название Fortune Hub; платформа Telegram; язык Python 3.11; Bot Token — токен от BotFather; Git URL — ваш репозиторий; ветка main.
+4. Дополнительные настройки: Использовать домен — включить; главный файл `main.py`; собственный Dockerfile — включить. Внутренний порт — 3000 по умолчанию; сервер читает PORT из окружения. Не указывайте PORT вручную без изменения порта прокси.
+5. После запуска откройте выданный HTTPS-домен и `/health`. Если автоматическое определение домена не сработало, добавьте `WEBAPP_URL=https://ваш-домен.bothost.tech/` в переменные и перезапустите бота. Бот сам настраивает кнопку меню и отвечает на /start, /help, /app. Используется long polling, HTTP-сервер нужен для Mini App, а не для webhook. Не запускайте другой экземпляр с тем же токеном одновременно.
+6. Если нужно вручную: @BotFather `/setmenubutton`, выберите бота, укажите HTTPS URL и текст Fortune Hub.
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.serve(False)
-    def do_HEAD(self):
-        self.serve(True)
-    def serve(self, head):
-        path = urlsplit(self.path).path
-        if path in ('/', '/index.html'):
-            data = (BASE / 'public' / 'index.html').read_bytes()
-            kind = 'text/html; charset=utf-8'
-        elif path == '/health':
-            data, kind = b'ok\n', 'text/plain; charset=utf-8'
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header('Content-Type', kind)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-cache')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.end_headers()
-        if not head:
-            self.wfile.write(data)
-    def log_message(self, fmt, *args):
-        pass
+## Локальный просмотр
+`python main.py`, затем `http://localhost:3000/` (без BOT_TOKEN работает только веб-интерфейс). Либо откройте index.html в браузере. Облачная синхронизация работает только при запуске в Telegram, в обычном браузере — локальное сохранение. Для переноса прежнего списка экспортируйте JSON из старой версии и импортируйте через настройки новой. Не удаляйте старые данные, пока не проверите импорт.
 
-def telegram(method, payload=None, timeout=40):
-    req = Request(f'https://api.telegram.org/bot{TOKEN}/{method}', data=json.dumps(payload or {}).encode(), headers={'Content-Type':'application/json'})
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            result = json.load(resp)
-    except HTTPError as exc:
-        raise RuntimeError(f'Telegram {method}: HTTP {exc.code}') from None
-    except Exception as exc:
-        raise RuntimeError(f'Telegram {method}: {type(exc).__name__}') from None
-    if not result.get('ok'):
-        raise RuntimeError(f'Telegram {method}: request rejected')
-    return result['result']
+## Ограничения
+Telegram CloudStorage имеет лимиты; много больших постеров могут заполнить хранилище. При конфликте между устройствами приложение предлагает выбрать версию. Используйте резервные копии. Домен/доступность зависят от тарифа BotHost. Токен хранится только в окружении сервера. Исходные постеры и рейтинги сохранены из предыдущей версии.
 
-def poll():
-    if not TOKEN:
-        log.warning('BOT_TOKEN missing; web app only')
-        return
-    url = app_url()
-    if not url:
-        log.warning('HTTPS domain unavailable; set WEBAPP_URL after assigning a domain')
-    else:
-        log.info('Mini App URL: %s', url)
-    configured = False
-    offset = 0
-    while True:
-        try:
-            if not configured:
-                telegram('deleteWebhook', {'drop_pending_updates': False})
-                telegram('setMyCommands', {'commands':[{'command':'start','description':'Открыть Fortune Hub'},{'command':'help','description':'Как пользоваться'}]})
-                if url:
-                    telegram('setChatMenuButton', {'menu_button':{'type':'web_app','text':'Fortune Hub','web_app':{'url':url}}})
-                configured = True
-                log.info('Telegram bot ready')
-            for update in telegram('getUpdates', {'offset':offset,'timeout':25,'allowed_updates':['message']}):
-                offset = max(offset, update['update_id']+1)
-                m = update.get('message',{})
-                chat = m.get('chat',{})
-                cmd = m.get('text','').split(maxsplit=1)
-                if chat.get('type') != 'private' or not cmd or cmd[0].split('@')[0] not in ('/start','/help','/app'):
-                    continue
-                reply = {'chat_id':chat['id'],'text':'🌿 Fortune Hub\n\nТри колеса — игры, аниме и сериалы. Выбирай случайно, следи за прогрессом и составляй рейтинг.'}
-                if url:
-                    reply['reply_markup'] = {'inline_keyboard':[[{'text':'🌱 Открыть Fortune Hub','web_app':{'url':url}}]]}
-                else:
-                    reply['text'] += '\n\nПриложение ещё не привязано к HTTPS-домену.'
-                try:
-                    telegram('sendMessage', reply)
-                except RuntimeError as exc:
-                    log.warning('%s', exc)
-        except RuntimeError as exc:
-            log.warning('%s; retrying', exc)
-            sleep(5)
+## Вариант 3.0.1 — сборка
+Собственный Dockerfile не устанавливает pip-пакеты: проект использует только стандартную библиотеку. В BotHost включите собственный Dockerfile и домен, установите внутренний порт 3000 (если доступно), затем пересоберите из Git. При ошибке смотрите именно логи сборки.
 
-def main():
-    server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
-    log.info('HTTP listening on 0.0.0.0:%s', PORT)
-    Thread(target=poll, daemon=True).start()
-    server.serve_forever()
-
-if __name__ == '__main__':
-    main()
+## Исправление 3.0.2 — 502 и отсутствующий HTML
+Все файлы ZIP лежат в корне. Загрузите их в корень существующего репозитория, не сам архив и не внешнюю папку. `index.html` должен быть на одном уровне с `main.py` и `Dockerfile`. Старую папку `public` можно оставить: корневой файл имеет приоритет. Не меняйте токен, WEBAPP_URL или домен; порт прокси 3000. В BotHost во вкладке «Репозиторий» нажмите «Сохранить и пересобрать». Dockerfile проверяет наличие непустого HTML при сборке; Python проверяет его при запуске. `/health` проверяет доступность HTML. Если BotHost применяет свой Dockerfile, проверьте логи сборки и вкладку «Файлы».

@@ -51,6 +51,7 @@ from urllib.parse import parse_qsl, urlencode
 from threading import Lock
 import steam_monitor
 import storage
+import stability
 import destiny
 import destiny_meta
 import steam_library
@@ -88,7 +89,7 @@ def db_open():
 def sync_action(uid, req):
     conn=db_open()
     try:
-        if req.get('action')=='put' and req.get('protocol')!=440:return 409,{'ok':False,'error':'Обнови Mini App до 4.4'}
+        if req.get('action')=='put' and req.get('protocol')!=442:return 409,{'ok':False,'error':'Обнови Mini App до 4.4.2'}
         return storage.sync(conn,uid,req,TOKEN)
     finally:conn.close()
 
@@ -104,14 +105,20 @@ def steam_action(uid,req):
     if uid!=owner: return 403,{'ok':False,'error':'Steam подключён только для владельца бота'}
     app=str(req.get('appid',''))
     if not app.isdigit() or not 1<=len(app)<=10: return 400,{'ok':False,'error':'Некорректный AppID'}
+    account=owner+':'+sid
     with STEAM_LOCK:
-        now=time.time();cached=STEAM_CACHE.get(app)
-        if cached and now-cached[0]<300:return 200,cached[1]
+        now=time.time();cached=STEAM_CACHE.get((account,app))
+        if cached and now-cached[0]<300:
+            c=db_open()
+            try:
+                snap,stamp=storage.steam_snapshot(c,account,app)
+                if snap:return 200,{'ok':True,**{k:snap.get(k) for k in ('hours','total','earned','achievements')},'perfect':storage.steam_perfect(snap) and not storage.schema_conflict(c,account,app,snap),'updated':stamp}
+            finally:c.close()
         STEAM_REQUESTS[:]=[t for t in STEAM_REQUESTS if now-t<60]
         if len(STEAM_REQUESTS)>=12:return 429,{'ok':False,'error':'Слишком много запросов. Повтори через минуту.'}
         STEAM_REQUESTS.append(now)
     hours=earned=total=None
-    details=None
+    details=None;stats=None
     try:
         data=steam_call('IPlayerService/GetOwnedGames/v1/',key=key,steamid=sid,include_played_free_games=1,**{'appids_filter[0]':app})
         game=next((x for x in data.get('response',{}).get('games',[]) if str(x.get('appid'))==app),None)
@@ -123,27 +130,32 @@ def steam_action(uid,req):
             total=stats['total'];earned=stats['earned'];details=stats['achievements']
     except Exception: pass
     if hours is None and total is None: return 502,{'ok':False,'error':'Steam не вернул статистику. Проверь AppID, ключ и публичность сведений об играх.'}
-    result={'ok':True,'hours':hours,'total':total,'earned':earned,'achievements':details}
+    result={'ok':True,'hours':hours,'total':total,'earned':earned,'achievements':details,**{k:stats[k] for k in ('source','schema_total') if stats and k in stats}}
     c=db_open()
     try:
-        c.execute('BEGIN IMMEDIATE');storage.record_steam(c,owner+':'+sid,app,result,int(now*1000));c.commit()
+        c.execute('BEGIN IMMEDIATE');storage.record_steam(c,account,app,result,int(now*1000));snap,stamp=storage.steam_snapshot(c,account,app);result={'ok':True,**{k:snap.get(k) for k in ('hours','total','earned','achievements')},'perfect':storage.steam_perfect(snap) and not storage.schema_conflict(c,account,app,snap),'updated':stamp};c.commit()
     finally:c.close()
-    result={**result,'perfect':storage.steam_perfect(result),'achievements':details[:1000] if details is not None else None}
     with STEAM_LOCK:
         if len(STEAM_CACHE)>500: STEAM_CACHE.clear()
-        STEAM_CACHE[app]=(now,result)
+        STEAM_CACHE[(account,app)]=(now,result)
     return 200,result
 
 def catalog_action(uid,req):
     owner=os.getenv('CATALOG_OWNER_ID','').strip() or os.getenv('STEAM_OWNER_ID','').strip()
     if owner and uid!=owner:return 403,{'ok':False,'error':'Внешние каталоги доступны владельцу бота'}
-    return catalog.action(req)
+    status,data=catalog.action(req)
+    c=db_open()
+    try:
+        p=req.get("source")
+        if p in catalog.PROVIDERS:stability.note(c,uid,p,status,"Запрос успешен" if status==200 else data.get("error","Ошибка"));c.commit()
+    finally:c.close()
+    return status,data
 
 class Handler(BaseHTTPRequestHandler):
     timeout=30
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog','/api/anime-watch','/api/posters','/api/destiny','/api/destiny-meta'):
+        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog','/api/anime-watch','/api/posters','/api/destiny','/api/destiny-meta','/api/stability'):
             self.send_error(404);return
         try:
             length=int(self.headers.get('Content-Length','0'))
@@ -155,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
         try:
-            status,data=destiny_meta.action(db_open,uid,req) if path=='/api/destiny-meta' else destiny.action(db_open,uid,req) if path=='/api/destiny' else poster_watch.action(db_open,uid,req) if path=='/api/posters' else anime_watch.action(db_open,uid,req,TOKEN) if path=='/api/anime-watch' else catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
+            status,data=stability.action(db_open,uid,req) if path=='/api/stability' else destiny_meta.action(db_open,uid,req) if path=='/api/destiny-meta' else destiny.action(db_open,uid,req) if path=='/api/destiny' else poster_watch.action(db_open,uid,req) if path=='/api/posters' else anime_watch.action(db_open,uid,req,TOKEN) if path=='/api/anime-watch' else catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
             self.reply_json(status,data)
         except Exception as exc:
             log.error('API %s: %s',path,type(exc).__name__)
@@ -208,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css') and url.query=='v=441' else 'no-store')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css') and url.query=='v=442' else 'no-store')
         if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')
@@ -286,6 +298,8 @@ def main():
     except (OSError, ValueError) as exc:
         raise SystemExit(f'Mini App HTML missing or invalid: {HTML_PATH}: {exc}. Upload index.html next to main.py and rebuild.') from None
     log.info('Mini App HTML ready: %s (%d bytes)', HTML_PATH, len(page))
+    snapshot442=DATA/'fortune-before-4.4.2.sqlite3'
+    if DB.is_file() and not snapshot442.exists():storage.backup_database(DB,snapshot442)
     storage.initialize(DB)
     snapshot=DATA/'fortune-before-4.3.sqlite3'
     if not snapshot.exists():storage.backup_database(DB,snapshot)
@@ -293,6 +307,8 @@ def main():
     if not snapshot431.exists():storage.backup_database(DB,snapshot431)
     snapshot44=DATA/'fortune-before-4.4.sqlite3'
     if not snapshot44.exists():storage.backup_database(DB,snapshot44)
+    snapshot442=DATA/'fortune-before-4.4.2.sqlite3'
+    if not snapshot442.exists():storage.backup_database(DB,snapshot442)
     c=db_open()
     destiny.tables(c)
     destiny_meta.tables(c)
@@ -318,6 +334,10 @@ def main():
             c.execute('BEGIN IMMEDIATE')
             try:storage.migrate43(c,uid);c.commit()
             except Exception:c.rollback();raise
+    finally:c.close()
+    c=db_open()
+    try:
+        c.execute('BEGIN IMMEDIATE');stability.migrate(c);c.commit()
     finally:c.close()
     log.info('Foundation storage ready (schema 43-compatible)')
     server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)

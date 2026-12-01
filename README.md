@@ -1,3 +1,7 @@
+# Fortune Hub 4.4.2 — Stability & Harmony
+
+**Current release:** see [README-4.4.2.md](README-4.4.2.md) for installation, migration, restoration, test results and limitations. The sections below document previous releases.
+
 # Fortune Hub 4.4.1 — Compact Navigation
 
 - Четыре основные вкладки: Фортуна, Рейтинг, Достижения, Библиотека.

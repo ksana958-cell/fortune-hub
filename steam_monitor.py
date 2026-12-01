@@ -159,6 +159,20 @@ def send_report(db_open,telegram,now,cfg):
         if not due or now<due or now<m.get('retry_report',0):return False
         since=m.get('report_since',0)
         rows=c.execute('SELECT title,COUNT(*) FROM monitor_events WHERE account=? AND seen>? AND seen<=? GROUP BY app,title ORDER BY COUNT(*) DESC',(account,since,now)).fetchall()
+        # Count each Steam achievement once across monitor and library. Legacy pending reports survive migration.
+        import stability
+        stability.tables(c)
+        union=c.execute("SELECT app,ach,title FROM monitor_events WHERE account=? AND seen>? AND seen<=?",(account,since,now)).fetchall()
+        by_key={(a,k):title for a,k,title in union}
+        for subj,k,payload in c.execute("SELECT subject,milestone,payload FROM f442_events WHERE uid=? AND kind='steam_achievement' AND historical=0 AND observed>? AND observed<=?",(owner,since,now)):
+            if not subj.startswith(account+':'):continue
+            app=subj.rsplit(':',1)[-1];by_key.setdefault((app,k),'AppID '+app)
+        grouped={}
+        for (app,k),title in by_key.items():
+            if title.startswith('AppID ') and c.execute("SELECT 1 FROM sqlite_master WHERE name='f421_library'").fetchone():
+                r=c.execute('SELECT name FROM f421_library WHERE account=? AND app=?',(account,app)).fetchone();title=r[0] if r else title
+            grouped[title]=grouped.get(title,0)+1
+        rows=sorted(grouped.items(),key=lambda x:-x[1])
         start_day=datetime.fromtimestamp(since,MSK).date().isoformat(); end_day=datetime.fromtimestamp(now,MSK).date().isoformat()
         runs=[json.loads(r[0]) for r in c.execute('SELECT payload FROM monitor_runs WHERE account=? AND day>=? AND day<=?',(account,start_day,end_day))]
         runs=[r for r in runs if since<r.get('time',0)<=now]

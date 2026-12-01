@@ -26,3 +26,21 @@
 .fortune-switch .tab.active{box-shadow:0 1px 3px #0001!important}
 @media(max-width:760px){.fortune-categories{padding:0;margin-bottom:12px;gap:0}.fortune-caption{display:none}.fortune-switch{width:100%}.fortune-switch .tab{min-height:39px;font-size:12px!important;padding:7px 4px!important;gap:6px}.tabs .tab{font-size:clamp(10px,2.7vw,12px)!important;min-height:50px!important}.tabs .tab span svg{width:19px;height:19px}}
 @media(prefers-reduced-motion:reduce){.fortune-switch .tab{transition:none}}
+
+/* 4.4.2: wheel first on mobile; decorative hero hidden, summary stays below the controls. */
+@media(max-width:849px){
+ #wheelView:not([hidden]){display:flex;flex-direction:column;gap:8px}
+ #wheelView .fortune-categories{order:0;margin-bottom:0}
+ #wheelView .world-hero{display:none!important}
+ #wheelView .layout{order:1;display:grid;grid-template-columns:1fr;gap:10px}
+ #wheelPanel{grid-row:1;grid-column:1;padding:12px!important}
+ #destinyPanel{grid-row:2;grid-column:1}
+ #queuePanel{grid-row:3;grid-column:1}
+ #wheelView .statbar{order:2;margin:0}
+ #wheelPanel .wheel-wrap{width:min(100%, 300px, calc(100dvh - 245px));max-width:100%;margin:12px auto!important}
+ #wheelPanel .wheel-top h3{margin:2px 0;font-size:19px}
+ #wheelPanel .wheel-top .eyebrow{font-size:9px}
+ #wheelPanel #spin{min-height:44px;margin-top:8px}
+ #wheelPanel #wheelHint{margin:6px 0}
+ .top{margin-bottom:8px!important}.tabs{margin-bottom:8px!important}
+}

@@ -10,7 +10,7 @@ for cat in ('games','anime','series'):
  s['categories'][cat]['items']=[{'id':f'{cat}-{i}','name':f'{cat} Adventure {i}','status':'queue','desire':3,'library':{'wheel':True,'meta':{'name':f'{cat} Adventure {i}','genres':['RPG','Приключения'] if i%2==0 else ['Хоррор'],'runtime':24 if cat!='games' else 0}}} for i in range(6)]
 s['categories']['games']['items'].append({'id':'perfect','name':'Perfect Game','status':'queue','game':{'steamVerified':True,'steamPerfect':True,'appId':'111','total':5,'earned':5},'library':{'wheel':True}})
 s['ratings']=[]
-html=(root/'index.html').read_text();html=re.sub(r'<script src="https://telegram[^"]*"></script>','',html);html=re.sub(r'<script src="/([^?"]+)\?v=441"></script>',lambda m:'<script>'+ (root/m[1]).read_text().replace('</script','<\\/script')+'</script>',html);html=re.sub(r'<link[^>]*href="/([^?"]+)\?v=441"[^>]*>',lambda m:'<style>'+ (root/m[1]).read_text()+'</style>',html)
+html=(root/'index.html').read_text();html=re.sub(r'<script src="https://telegram[^"]*"></script>','',html);html=re.sub(r'<script src="/([^?"]+)\?v=442"></script>',lambda m:'<script>'+ (root/m[1]).read_text().replace('</script','<\\/script')+'</script>',html);html=re.sub(r'<link[^>]*href="/([^?"]+)\?v=442"[^>]*>',lambda m:'<style>'+ (root/m[1]).read_text()+'</style>',html)
 with sync_playwright() as pw:
  b=pw.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--disable-dev-shm-usage']);ctx=b.new_context(viewport={'width':390,'height':844},reduced_motion='reduce');page=ctx.new_page();errors=[];page.on('pageerror',lambda e: errors.append(str(e)));page.route('**/*',lambda r:r.fulfill(status=200,body='',content_type='text/plain'))
  page.evaluate("""seed=>{const m=new Map([['fortune-hub-v1',JSON.stringify(seed)]]);Object.defineProperty(window,'localStorage',{value:{getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)}})}""",s)
@@ -33,5 +33,5 @@ with sync_playwright() as pw:
    page.set_viewport_size({'width':w,'height':h});page.wait_for_timeout(100)
    assert page.evaluate("[...document.querySelectorAll('.tabs,.fortune-switch')].every(e=>e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth+1)")
   if world=='nether':
-   page.screenshot(path='/mnt/data/Fortune-Hub-4.4.1-desktop.png');page.set_viewport_size({'width':390,'height':844});page.wait_for_timeout(150);page.screenshot(path='/mnt/data/Fortune-Hub-4.4.1-mobile.png')
+   page.screenshot(path='/tmp/Fortune-Hub-4.4.2-desktop.png');page.set_viewport_size({'width':390,'height':844});page.wait_for_timeout(150);page.screenshot(path='/tmp/Fortune-Hub-4.4.2-mobile.png')
  assert not errors,errors;print('Navigation passed: four destinations, three categories, return to last category, isolated modes, all themes and widths');b.close()

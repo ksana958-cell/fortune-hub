@@ -5,6 +5,7 @@ import base64, binascii, hashlib, hmac, json, os, re, sqlite3, time
 from pathlib import Path
 from urllib.parse import urlsplit
 from threading import Lock
+import stability
 
 CATS=('games','anime','series')
 SCHEMA=42
@@ -57,6 +58,7 @@ def initialize(path):
             CREATE TABLE IF NOT EXISTS f42_activity(seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, cat TEXT, item_id TEXT, payload TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS f42_activity_uid ON f42_activity(uid,seq DESC);
             ''')
+            stability.tables(c)
             c.commit()
         finally:c.close()
 
@@ -209,7 +211,7 @@ def read_state(c,uid):
     result['ratings']=[load(r[0]) for r in c.execute('SELECT payload FROM f42_ratings WHERE uid=? ORDER BY pos',(uid,))]
     return row[0],result
 
-def write_state(c,uid,rev,state):
+def write_state(c,uid,rev,state,source="manual",historical=False):
     c.execute('INSERT INTO f42_users VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET rev=excluded.rev,tab=excluded.tab',(uid,rev,state.get('tab','games'),nowms()))
     for cat in CATS:
         a=state['categories'][cat]
@@ -220,6 +222,7 @@ def write_state(c,uid,rev,state):
     ids={r['id'] for r in state['ratings']};previous={r[0] for r in c.execute('SELECT id FROM f42_ratings WHERE uid=?',(uid,))}
     c.executemany('DELETE FROM f42_ratings WHERE uid=? AND id=?',[(uid,x) for x in previous-ids])
     c.executemany('INSERT INTO f42_ratings VALUES(?,?,?,?,?,?) ON CONFLICT(uid,id) DO UPDATE SET cat=excluded.cat,item_id=excluded.item_id,pos=excluded.pos,payload=excluded.payload WHERE cat<>excluded.cat OR item_id<>excluded.item_id OR pos<>excluded.pos OR payload<>excluded.payload',[(uid,r['id'],r['category'],r.get('itemId',''),i,dump(r)) for i,r in enumerate(state['ratings'])])
+    stability.observe_state(c,uid,state,source,historical)
 
 def migrate(c,uid,secret):
     # Caller holds BEGIN IMMEDIATE. No destructive changes to original rows.
@@ -228,7 +231,7 @@ def migrate(c,uid,secret):
     row=c.execute('SELECT rev,state FROM states WHERE uid=?',(uid,)).fetchone()
     if not row:return 0,None
     s=normalize(c,uid,load(row[1]),secret)
-    write_state(c,uid,row[0],s)
+    write_state(c,uid,row[0],s,historical=True)
     event(c,uid,'migration',payload={'from':'4.1.2','revision':row[0]})
     return row[0],s
 
@@ -266,21 +269,23 @@ def record_steam(c,account,app,result,stamp):
     old,updated=steam_snapshot(c,account,app)
     merged=dict(old)
     # Library and monitor may observe different fields concurrently. Compare timestamps per field.
-    if result.get('hours') is not None and stamp>=old.get('hoursAt',updated if 'hours' in old else 0):
+    if type(result.get('hours')) in (int,float) and 0<=result['hours']<=100000 and stamp>=old.get('hoursAt',updated if 'hours' in old else 0):
         merged['hours']=result['hours'];merged['hoursAt']=stamp
-    if result.get('total') is not None and isinstance(result.get('achievements'),list) and (result['total']>0 or not old.get('total')) and stamp>=old.get('achAt',updated if 'total' in old else 0):
+    if stability.valid_steam(result) and (result['total']>0 or not old.get('total')) and stamp>=old.get('achAt',updated if 'total' in old else 0):
         for k in ('total','earned','achievements'):merged[k]=result[k]
         for k in ('source','schema_total'):
             if k in result:merged[k]=result[k]
+            else:merged.pop(k,None)
         merged['achAt']=stamp
     if merged!=old:
+        stability.observe_steam(c,account,app,merged,old,observed=stamp//1000)
         c.execute('INSERT OR REPLACE INTO f42_steam VALUES(?,?,?,?)',(account,app,dump(merged),max(updated,stamp)))
         fields=('hours','earned','total');before={k:old.get(k) for k in fields};after={k:merged.get(k) for k in fields}
         if before!=after:event(c,account.split(':',1)[0],'steam_observation','games',None,{'appid':app,'before':before,'after':after,'baseline':not bool(old)})
 
 def steam_perfect(snap):
     total=snap.get('total');earned=snap.get('earned');ach=snap.get('achievements')
-    return (type(total) is int and total>0 and type(earned) is int and earned==total
+    return (snap.get('schema_total') in (None,total) and type(total) is int and total>0 and type(earned) is int and earned==total
             and isinstance(ach,list) and len(ach)==total
             and all(isinstance(a,dict) and a.get('done') is True and isinstance(a.get('key'),str) and a['key'] for a in ach)
             and len({a['key'] for a in ach})==total)
@@ -364,7 +369,7 @@ def inline_media(c,uid,state):
 
 def sync(c,uid,req,secret):
     action=req.get('action')
-    if req.get('protocol') not in (42,43,431,433,434,440):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
+    if req.get('protocol') not in (42,43,431,433,434,440,442):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
     existing=c.execute('SELECT 1 FROM f42_users WHERE uid=?',(uid,)).fetchone()
     c.execute('BEGIN' if existing and action in ('get','activity','backup') else 'BEGIN IMMEDIATE')
     try:
@@ -383,7 +388,8 @@ def sync(c,uid,req,secret):
                 c.commit();return 409,{'ok':False,'error':'Конфликт версий: другая копия уже записана'}
             # Validate entire write before replacing anything.
             s=normalize(c,uid,req.get('state'),secret);s=user_fields(c,uid,s,old)
-            if req.get('protocol') in (43,431,433,434,440):
+            stability.validate_progress(s,old)
+            if req.get('protocol') in (43,431,433,434,440,442):
                 if duplicate_catalog_keys(s)-duplicate_catalog_keys(old):raise Invalid('Один источник уже связан с другой карточкой')
                 s=attach_ratings(s)
             if old is not None and s==old:result={'ok':True,'rev':rev,'state':project(c,uid,old)}
@@ -391,7 +397,7 @@ def sync(c,uid,req,secret):
                 if old is not None:
                     c.execute('INSERT OR REPLACE INTO f42_revisions VALUES(?,?,?,?)',(uid,rev,dump(old),nowms()))
                     c.execute('DELETE FROM f42_revisions WHERE uid=? AND rev NOT IN (SELECT rev FROM f42_revisions WHERE uid=? ORDER BY rev DESC LIMIT 10)',(uid,uid))
-                journal(c,uid,old,s);write_state(c,uid,rev+1,s);result={'ok':True,'rev':rev+1,'state':project(c,uid,s)}
+                journal(c,uid,old,s);write_state(c,uid,rev+1,s,source="restore" if req.get("historical") is True else "manual",historical=req.get("historical") is True);result={'ok':True,'rev':rev+1,'state':project(c,uid,s)}
         else:raise Invalid('Неизвестная операция')
         c.commit();return 200,result
     except (Invalid,ValueError,TypeError) as e:

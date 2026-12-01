@@ -139,7 +139,7 @@ def apply(c,uid,rows,secret,source,repairs=0,expected=None):
     if state!=old:
         c.execute('INSERT OR REPLACE INTO f42_revisions VALUES(?,?,?,?)',(uid,rev,storage.dump(old),storage.nowms()))
         c.execute('DELETE FROM f42_revisions WHERE uid=? AND rev NOT IN (SELECT rev FROM f42_revisions WHERE uid=? ORDER BY rev DESC LIMIT 10)',(uid,uid))
-        storage.journal(c,uid,old,state);storage.write_state(c,uid,rev+1,state);rev+=1
+        storage.journal(c,uid,old,state);storage.write_state(c,uid,rev+1,state,source=source,historical=baseline);rev+=1
     cfg['initialized']=True;cfg['last_import']=int(time.time());cfg['last_result']=result;setconfig(c,uid,cfg);run(c,uid,source,result)
     return result,rev,storage.project(c,uid,state)
 

@@ -23,7 +23,7 @@ class HTTP43Test(unittest.TestCase):
             with urlopen(base+path,timeout=5) as f:self.assertEqual(f.status,200);self.assertTrue(f.read())
           self.assertEqual(post('/api/sync',{'initData':'invalid','protocol':43,'action':'get'})[0],401)
           code,r=post('/api/sync',{'initData':init,'protocol':43,'action':'get'});self.assertEqual(code,200)
-          state=fixture();code,r=post('/api/sync',{'initData':init,'protocol':440,'action':'put','rev':r['rev'],'state':state});self.assertEqual(code,200)
+          state=fixture();code,r=post('/api/sync',{'initData':init,'protocol':442,'action':'put','rev':r['rev'],'state':state});self.assertEqual(code,200)
           self.assertEqual(post('/api/sync',{'initData':init,'protocol':42,'action':'put','rev':r['rev'],'state':state})[0],409)
           with patch.object(main.catalog,'action',return_value=(200,{'ok':True,'items':[]})):
             self.assertEqual(post('/api/catalog',{'initData':init,'protocol':43,'action':'search','source':'tmdb','query':'test'})[0],200)

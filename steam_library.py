@@ -263,9 +263,10 @@ def action(db,uid,req,now=None):
         for item in (state or {'categories':{'games':{'items':[]}}})['categories']['games']['items']:
             app=storage.app_for(c,a,item) or steam_monitor.choose(item,owned)
             if app:linked.setdefault(app,{'id':item['id'],'status':item.get('status','queue')})
+        snapshots={app:(storage.load(payload),stamp) for app,payload,stamp in c.execute('SELECT app,payload,updated FROM f42_steam WHERE account=?',(a,))}
         items=[]
         for app,name,mins,recent,last,icon,visible,checked,status,schema,priority,diagnostic in rows:
-            snap,stamp=storage.steam_snapshot(c,a,app);total=snap.get('total');earned=snap.get('earned')
+            snap,stamp=snapshots[app] if app in snapshots else storage.steam_snapshot(c,a,app);total=snap.get('total');earned=snap.get('earned')
             items.append({'appid':app,'name':name,'minutes':mins,'recent':recent,'last_played':last,'icon':icon,'visible':bool(visible),'checked':checked,'status':status,'queued':bool(priority),'diagnostic':diagnostic,'schema_total':schema,'earned':earned,'total':total,'perfect':storage.steam_perfect(snap) and not (status=='schema_only' and schema and schema!=total), 'source':snap.get('source',''),'updated':snap.get('achAt',stamp) if total is not None else None,'linked':linked.get(app)})
         if op=='page':
             rows=[g for g in items if g['visible']];unknown=lambda g:g['status'] in ('pending','unavailable','schema_only') or g['total'] is None and g['status']!='no_achievements'

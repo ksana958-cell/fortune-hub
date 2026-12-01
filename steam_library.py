@@ -103,12 +103,12 @@ def player_stats(call,key,sid,app,diagnostic=None):
         if result is not None and result['total']>0:
             # Check schema for claimed perfect games when available. API failures never erase a good snapshot.
             if result['earned']==result['total']:
-                try:expected=schema_count(call,key,app)
-                except HTTPError:expected=None
-                if expected is not None and expected>0 and expected!=result['total']:
+                try:keys=schema_keys(call,key,app);expected=len(keys) if keys is not None else None
+                except HTTPError:expected=None;keys=None
+                if expected is not None and expected>0 and (expected!=result['total'] or set(keys)!={a['key'] for a in result['achievements']}):
                     notes.append(f'GetPlayerAchievements: список {result["total"]}, схема {expected}');result=None
                 else:
-                    result['source']='GetPlayerAchievements';result['schema_total']=expected
+                    result['source']='GetPlayerAchievements';result['schema_total']=expected;result['schema_keys']=keys
                     notes.append('GetPlayerAchievements: OK'+(', схема совпадает' if expected==result['total'] else ', схема недоступна'));return result
             else:
                 result['source']='GetPlayerAchievements';notes.append('GetPlayerAchievements: OK');return result
@@ -133,7 +133,7 @@ def player_stats(call,key,sid,app,diagnostic=None):
         if len(names)!=len(raw) or {x['key'] for x in alt['achievements']}!=set(names):
             notes.append('Резервный метод: неполный список');return None
         for x in alt['achievements']:x['name']=str(names[x['key']])[:180]
-        alt['source']='GetUserStatsForGame';alt['schema_total']=len(names);notes.append('GetUserStatsForGame: OK, сверено со схемой');return alt
+        alt['source']='GetUserStatsForGame';alt['schema_total']=len(names);alt['schema_keys']=sorted(names);notes.append('GetUserStatsForGame: OK, сверено со схемой');return alt
     except HTTPError as exc:
         notes.append(f'Резервный метод: HTTP {exc.code}')
         if exc.code in (401,429):raise
@@ -141,17 +141,21 @@ def player_stats(call,key,sid,app,diagnostic=None):
     return result if 'result' in locals() else None
 
 
-def schema_count(call,key,app):
+def schema_keys(call,key,app):
     try:
         g=call('ISteamUserStats/GetSchemaForGame/v2/',key=key,appid=app,l='russian').get('game',{})
         stats=g.get('availableGameStats',{});ach=stats.get('achievements')
         # Empty/ambiguous schema is not proof of no achievements.
         if isinstance(ach,list) and all(isinstance(x,dict) and isinstance(x.get('name'),str) and x['name'] for x in ach):
-            keys={x['name'] for x in ach};return len(keys) if len(keys)==len(ach) else None
+            keys={x['name'] for x in ach};return sorted(keys) if len(keys)==len(ach) else None
     except HTTPError as exc:
         if exc.code in (401,429):raise
     except (ValueError,TypeError,AttributeError):pass
     return None
+
+def schema_count(call,key,app):
+    keys=schema_keys(call,key,app);return len(keys) if keys is not None else None
+
 
 
 def scan_batch(db,call,cfg,now,pause=time.sleep):

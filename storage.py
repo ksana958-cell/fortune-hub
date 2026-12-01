@@ -6,6 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from threading import Lock
 import stability
+import advancement
 
 CATS=('games','anime','series')
 SCHEMA=42
@@ -59,6 +60,7 @@ def initialize(path):
             CREATE INDEX IF NOT EXISTS f42_activity_uid ON f42_activity(uid,seq DESC);
             ''')
             stability.tables(c)
+            advancement.tables(c)
             c.commit()
         finally:c.close()
 
@@ -223,6 +225,7 @@ def write_state(c,uid,rev,state,source="manual",historical=False):
     c.executemany('DELETE FROM f42_ratings WHERE uid=? AND id=?',[(uid,x) for x in previous-ids])
     c.executemany('INSERT INTO f42_ratings VALUES(?,?,?,?,?,?) ON CONFLICT(uid,id) DO UPDATE SET cat=excluded.cat,item_id=excluded.item_id,pos=excluded.pos,payload=excluded.payload WHERE cat<>excluded.cat OR item_id<>excluded.item_id OR pos<>excluded.pos OR payload<>excluded.payload',[(uid,r['id'],r['category'],r.get('itemId',''),i,dump(r)) for i,r in enumerate(state['ratings'])])
     stability.observe_state(c,uid,state,source,historical)
+    advancement.observe_state(c,uid,state,source,historical)
 
 def migrate(c,uid,secret):
     # Caller holds BEGIN IMMEDIATE. No destructive changes to original rows.
@@ -273,12 +276,13 @@ def record_steam(c,account,app,result,stamp):
         merged['hours']=result['hours'];merged['hoursAt']=stamp
     if stability.valid_steam(result) and (result['total']>0 or not old.get('total')) and stamp>=old.get('achAt',updated if 'total' in old else 0):
         for k in ('total','earned','achievements'):merged[k]=result[k]
-        for k in ('source','schema_total'):
+        for k in ('source','schema_total','schema_keys'):
             if k in result:merged[k]=result[k]
             else:merged.pop(k,None)
         merged['achAt']=stamp
     if merged!=old:
         stability.observe_steam(c,account,app,merged,old,observed=stamp//1000)
+        advancement.observe_steam(c,account,app,merged)
         c.execute('INSERT OR REPLACE INTO f42_steam VALUES(?,?,?,?)',(account,app,dump(merged),max(updated,stamp)))
         fields=('hours','earned','total');before={k:old.get(k) for k in fields};after={k:merged.get(k) for k in fields}
         if before!=after:event(c,account.split(':',1)[0],'steam_observation','games',None,{'appid':app,'before':before,'after':after,'baseline':not bool(old)})
@@ -369,7 +373,7 @@ def inline_media(c,uid,state):
 
 def sync(c,uid,req,secret):
     action=req.get('action')
-    if req.get('protocol') not in (42,43,431,433,434,440,442):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
+    if req.get('protocol') not in (42,43,431,433,434,440,442,450):return 409,{'ok':False,'error':'Обнови Mini App: старая версия не может безопасно записывать данные 4.2'}
     existing=c.execute('SELECT 1 FROM f42_users WHERE uid=?',(uid,)).fetchone()
     c.execute('BEGIN' if existing and action in ('get','activity','backup') else 'BEGIN IMMEDIATE')
     try:
@@ -384,12 +388,14 @@ def sync(c,uid,req,secret):
             result={'ok':True,'events':[{'seq':r[0],'at':r[1],'kind':r[2],'cat':r[3],'id':r[4],**load(r[5])} for r in rows]}
         elif action=='media':result={'ok':True,'poster':media_put(c,uid,req.get('poster'),secret)}
         elif action=='put':
+            if advancement.activated(c,uid) and req.get('protocol')!=450:
+                c.commit();return 409,{'ok':False,'error':'Обнови Mini App до 4.5'}
             if type(req.get('rev')) is not int or req['rev']!=rev:
                 c.commit();return 409,{'ok':False,'error':'Конфликт версий: другая копия уже записана'}
             # Validate entire write before replacing anything.
             s=normalize(c,uid,req.get('state'),secret);s=user_fields(c,uid,s,old)
             stability.validate_progress(s,old)
-            if req.get('protocol') in (43,431,433,434,440,442):
+            if req.get('protocol') in (43,431,433,434,440,442,450):
                 if duplicate_catalog_keys(s)-duplicate_catalog_keys(old):raise Invalid('Один источник уже связан с другой карточкой')
                 s=attach_ratings(s)
             if old is not None and s==old:result={'ok':True,'rev':rev,'state':project(c,uid,old)}

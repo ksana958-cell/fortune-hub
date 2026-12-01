@@ -13,9 +13,15 @@ def restore(source, dest):
         fd=os.open(dest,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd);created=True
         out=sqlite3.connect(dest);src.backup(out)
         if out.execute('PRAGMA integrity_check').fetchall()!=[('ok',)]:raise ValueError('Restored database integrity check failed')
-        for table in ('f42_users','f42_items','f42_ratings','f42_media','f42_steam','f44_destiny','f442_events','f442_destiny_backups'):
+        for table in ('f42_users','f42_items','f42_ratings','f42_media','f42_steam','f44_destiny','f442_events','f442_destiny_backups','r45_profile','r45_entities','r45_aliases','r45_names','r45_review','r45_audit','r45_seasons','r45_xp','r45_wallet','r45_awards','r45_inventory','r45_quests','r45_perfect','r45_redirects','r45_voids'):
             if src.execute('SELECT 1 FROM sqlite_master WHERE name=?',(table,)).fetchone():
                 if src.execute(f'SELECT COUNT(*) FROM {table}').fetchone()!=out.execute(f'SELECT COUNT(*) FROM {table}').fetchone():raise ValueError('Row count mismatch: '+table)
+        if out.execute("SELECT 1 FROM sqlite_master WHERE name='r45_profile'").fetchone():
+            import json
+            for uid,loadout,presets in out.execute('SELECT uid,loadout,presets FROM r45_profile'):
+                owned={i for i, in out.execute('SELECT item FROM r45_inventory WHERE uid=?',(uid,))}
+                if any(i and i not in owned for i in json.loads(loadout).values()):raise ValueError('RPG loadout ownership mismatch')
+                if any(i and i not in owned for v in json.loads(presets).values() for i in v.values()):raise ValueError('RPG preset ownership mismatch')
     except BaseException:
         if out:out.close();out=None
         if created:dest.unlink(missing_ok=True)

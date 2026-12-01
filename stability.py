@@ -83,6 +83,8 @@ def validate_progress(state,old=None):
                 for s in watch.get('seasons',[]):
                     i=s.get('id');n=s.get('seen',0);t=s.get('total',0)
                     if not isinstance(i,str) or not i or i in ids or not number(n,10000,True) or not number(t,10000,True) or (t and n>t):raise ValueError('Некорректный сезон или число серий')
+                    eps=s.get("episodes",[])
+                    if not isinstance(eps,list) or len(eps)>10000 or any(not number(e,t or 10000,True) or e<1 for e in eps) or len(set(eps))!=len(eps):raise ValueError("Некорректные номера отдельных серий")
                     ids.add(i);totals[i]=t
                 moments=set()
                 for m in watch.get('moments',[]):
@@ -117,14 +119,14 @@ def summary(c,uid):
     return {'games':len(rows),'known':known,'earned':earned,'perfect':perfect,'hours':round(sum(r[1] for r in rows)/60,2)}
 
 def action(db,uid,req):
-    import storage,anime_watch,steam_library
+    import storage,anime_watch,steam_library,advancement
     c=db()
     try:
         tables(c);c.commit();op=req.get('action')
         if op=='events':
             page=req.get('page',0);page=page if type(page) is int and 0<=page<=100000 else 0
             rows=c.execute('SELECT kind,subject,milestone,source,historical,observed,occurred,payload FROM f442_events WHERE uid=? ORDER BY observed DESC,kind,subject,milestone LIMIT 50 OFFSET ?',(uid,page*50)).fetchall()
-            return 200,{'ok':True,'events':[dict(kind=r[0],subject=r[1],milestone=r[2],source=r[3],historical=bool(r[4]),observed=r[5],occurred=r[6],payload=json.loads(r[7])) for r in rows],'total':c.execute('SELECT COUNT(*) FROM f442_events WHERE uid=?',(uid,)).fetchone()[0],'xp_enabled':False}
+            return 200,{'ok':True,'events':[dict(kind=r[0],subject=r[1],milestone=r[2],source=r[3],historical=bool(r[4]),observed=r[5],occurred=r[6],payload=json.loads(r[7])) for r in rows],'total':c.execute('SELECT COUNT(*) FROM f442_events WHERE uid=?',(uid,)).fetchone()[0],'xp_enabled':bool(advancement.activated(c,uid)) and os.getenv('RPG_ENABLED','1')!='0'}
         if op!='status':return 400,{'ok':False,'error':'Неизвестная операция'}
         env=lambda k:bool(os.getenv(k,'').strip());configured={'steam':all(env(k) for k in ('STEAM_API_KEY','STEAM_ID64','STEAM_OWNER_ID')) and storage.account_for(uid) is not None,'anixart':anime_watch.allowed(uid) and anime_watch.permitted(),'shikimori':True,'tmdb':env('TMDB_API_KEY') or env('TMDB_READ_TOKEN'),'kinopoisk':env('KINOPOISK_API_KEY'),'imdb':env('OMDB_API_KEY') or env('TMDB_API_KEY') or env('TMDB_READ_TOKEN'),'animelib':os.getenv('ANIMELIB_METADATA')=='1'}
         observed={p:{'checked':t,'ok':bool(ok),'message':m} for p,t,ok,m in c.execute('SELECT provider,checked,ok,message FROM f442_diagnostics WHERE uid=?',(uid,))}
@@ -136,5 +138,5 @@ def action(db,uid,req):
             row=c.execute("SELECT at,kind,payload FROM f431_anime_runs WHERE uid=? AND kind IN ('api','probe','error') ORDER BY seq DESC LIMIT 1",(uid,)).fetchone()
             if row:
                 v=json.loads(row[2]);observed['anixart']={'checked':row[0],'ok':row[1]=='api' or row[1]=='probe' and v.get('ok') is True,'message':v.get('error') or ('Списки API получены' if row[1]=='api' else 'Последняя диагностика API')}
-        return 200,{'ok':True,'providers':{p:{'configured':v,**observed.get(p,{})} for p,v in configured.items()},'steam':summary(c,uid),'xp_enabled':False}
+        return 200,{'ok':True,'providers':{p:{'configured':v,**observed.get(p,{})} for p,v in configured.items()},'steam':summary(c,uid),'xp_enabled':bool(advancement.activated(c,uid)) and os.getenv('RPG_ENABLED','1')!='0'}
     finally:c.close()

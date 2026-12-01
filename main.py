@@ -52,6 +52,7 @@ from threading import Lock
 import steam_monitor
 import storage
 import stability
+import advancement
 import destiny
 import destiny_meta
 import steam_library
@@ -89,7 +90,7 @@ def db_open():
 def sync_action(uid, req):
     conn=db_open()
     try:
-        if req.get('action')=='put' and req.get('protocol')!=442:return 409,{'ok':False,'error':'Обнови Mini App до 4.4.2'}
+        if req.get('action')=='put' and (req.get('protocol') not in (442,450) or req.get('protocol')==442 and advancement.activated(conn,uid)):return 409,{'ok':False,'error':'Обнови Mini App до 4.5'}
         return storage.sync(conn,uid,req,TOKEN)
     finally:conn.close()
 
@@ -130,7 +131,7 @@ def steam_action(uid,req):
             total=stats['total'];earned=stats['earned'];details=stats['achievements']
     except Exception: pass
     if hours is None and total is None: return 502,{'ok':False,'error':'Steam не вернул статистику. Проверь AppID, ключ и публичность сведений об играх.'}
-    result={'ok':True,'hours':hours,'total':total,'earned':earned,'achievements':details,**{k:stats[k] for k in ('source','schema_total') if stats and k in stats}}
+    result={'ok':True,'hours':hours,'total':total,'earned':earned,'achievements':details,**{k:stats[k] for k in ('source','schema_total','schema_keys') if stats and k in stats}}
     c=db_open()
     try:
         c.execute('BEGIN IMMEDIATE');storage.record_steam(c,account,app,result,int(now*1000));snap,stamp=storage.steam_snapshot(c,account,app);result={'ok':True,**{k:snap.get(k) for k in ('hours','total','earned','achievements')},'perfect':storage.steam_perfect(snap) and not storage.schema_conflict(c,account,app,snap),'updated':stamp};c.commit()
@@ -155,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout=30
     def do_POST(self):
         path=urlsplit(self.path).path
-        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog','/api/anime-watch','/api/posters','/api/destiny','/api/destiny-meta','/api/stability'):
+        if path not in ('/api/sync','/api/steam','/api/steam-monitor','/api/steam-library','/api/catalog','/api/anime-watch','/api/posters','/api/destiny','/api/destiny-meta','/api/stability','/api/advancement'):
             self.send_error(404);return
         try:
             length=int(self.headers.get('Content-Length','0'))
@@ -167,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.reply_json(401,{'ok':False,'error':'Не удалось проверить сессию Telegram. Открой приложение заново.'});return
         try:
-            status,data=stability.action(db_open,uid,req) if path=='/api/stability' else destiny_meta.action(db_open,uid,req) if path=='/api/destiny-meta' else destiny.action(db_open,uid,req) if path=='/api/destiny' else poster_watch.action(db_open,uid,req) if path=='/api/posters' else anime_watch.action(db_open,uid,req,TOKEN) if path=='/api/anime-watch' else catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
+            status,data=advancement.action(db_open,uid,req) if path=='/api/advancement' else stability.action(db_open,uid,req) if path=='/api/stability' else destiny_meta.action(db_open,uid,req) if path=='/api/destiny-meta' else destiny.action(db_open,uid,req) if path=='/api/destiny' else poster_watch.action(db_open,uid,req) if path=='/api/posters' else anime_watch.action(db_open,uid,req,TOKEN) if path=='/api/anime-watch' else catalog_action(uid,req) if path=='/api/catalog' else sync_action(uid,req) if path=='/api/sync' else steam_monitor.get_status(db_open,uid) if path=='/api/steam-monitor' else steam_library.action(db_open,uid,req) if path=='/api/steam-library' else steam_action(uid,req)
             self.reply_json(status,data)
         except Exception as exc:
             log.error('API %s: %s',path,type(exc).__name__)
@@ -189,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(503, 'Mini App HTML unavailable; check index.html')
                 return
             kind = 'text/html; charset=utf-8'
-        elif path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css'):
+        elif path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css'):
             file=BASE/path[1:];compressed='gzip' in self.headers.get('Accept-Encoding','').lower()
             data=static_bytes(path[1:],file.stat().st_mtime_ns,compressed)
             kind='text/css; charset=utf-8' if path.endswith('.css') else 'text/javascript; charset=utf-8'
@@ -202,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/health':
             try:
                 read_page()
-                for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js','destiny.js','destiny.css'):
+                for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js','destiny.js','destiny.css','advancement.js','advancement.css'):
                     if not (BASE/name).stat().st_size:raise ValueError(name)
                 c=db_open()
                 try:
@@ -220,8 +221,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css') and url.query=='v=442' else 'no-store')
-        if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css'):self.send_header('Vary','Accept-Encoding')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css') and url.query in ('v=442','v=450') else 'no-store')
+        if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -293,13 +294,15 @@ def backup_loop():
 def main():
     try:
         page = read_page()
-        for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js','destiny.js','destiny.css'):
+        for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js','destiny.js','destiny.css','advancement.js','advancement.css'):
             if not (BASE/name).stat().st_size:raise ValueError(name+' is empty')
     except (OSError, ValueError) as exc:
         raise SystemExit(f'Mini App HTML missing or invalid: {HTML_PATH}: {exc}. Upload index.html next to main.py and rebuild.') from None
     log.info('Mini App HTML ready: %s (%d bytes)', HTML_PATH, len(page))
     snapshot442=DATA/'fortune-before-4.4.2.sqlite3'
     if DB.is_file() and not snapshot442.exists():storage.backup_database(DB,snapshot442)
+    snapshot45=DATA/'fortune-before-4.5.sqlite3'
+    if DB.is_file() and not snapshot45.exists():storage.backup_database(DB,snapshot45)
     storage.initialize(DB)
     snapshot=DATA/'fortune-before-4.3.sqlite3'
     if not snapshot.exists():storage.backup_database(DB,snapshot)

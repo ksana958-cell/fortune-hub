@@ -1,3 +1,7 @@
+# Fortune Hub 4.5 — Advancement Update
+
+**Current release:** [README-4.5.md](README-4.5.md) · [Test report](RELEASE-4.5-TESTS.md).
+
 # Fortune Hub 4.4.2 — Stability & Harmony
 
 **Current release:** see [README-4.4.2.md](README-4.4.2.md) for installation, migration, restoration, test results and limitations. The sections below document previous releases.

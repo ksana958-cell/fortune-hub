@@ -188,6 +188,8 @@ def send_report(db_open,telegram,now,cfg):
         try:
             import anime_watch
             lines.extend(anime_watch.report_lines(c,owner,since,now))
+            import advancement
+            lines.extend(advancement.report_lines(c,owner,since,now))
             telegram('sendMessage',{'chat_id':int(owner),'text':'\n'.join(lines)})
         except Exception:
             m['report_error']='Не удалось отправить отчёт. Следующая попытка позже.';m['retry_report']=now+900;setmeta(c,account,m);c.commit();return False

@@ -1,3 +1,7 @@
+# Fortune Hub 4.5.7 — Harmony & Comfort Update
+
+Актуальная установка, визуальная система и ограничения: [README-4.5.7.md](README-4.5.7.md).
+
 # Fortune Hub 4.5.6 — Character Studio Expanded
 
 Актуальная инструкция, миграция и ограничения: [README-4.5.6.md](README-4.5.6.md).

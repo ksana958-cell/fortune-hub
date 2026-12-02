@@ -210,6 +210,8 @@ class Handler(BaseHTTPRequestHandler):
                     c.execute('SELECT 1 FROM f42_users LIMIT 1').fetchone()
                     c.execute('SELECT 1 FROM f421_library LIMIT 1').fetchone()
                     c.execute('SELECT 1 FROM f43_version LIMIT 1').fetchone()
+                    for table in ('r45_profile','r45_xp','r45_wallet','r45_inventory','r456_studio','r456_bond','r456_claims','r456_secrets'):
+                        c.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
                 finally:c.close()
             except (OSError, ValueError,sqlite3.Error):
                 self.send_error(503, 'Mini App HTML unavailable')
@@ -221,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css') and url.query in ('v=442','v=450','v=451','v=452','v=453','v=454','v=455','v=456') else 'no-store')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css') and url.query in ('v=442','v=450','v=451','v=452','v=453','v=454','v=455','v=456','v=457') else 'no-store')
         if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')
@@ -303,6 +305,8 @@ def main():
     if DB.is_file() and not snapshot442.exists():storage.backup_database(DB,snapshot442)
     snapshot45=DATA/'fortune-before-4.5.sqlite3'
     if DB.is_file() and not snapshot45.exists():storage.backup_database(DB,snapshot45)
+    snapshot457=DATA/'fortune-before-4.5.7.sqlite3'
+    if DB.is_file() and not snapshot457.exists():storage.backup_database(DB,snapshot457)
     storage.initialize(DB)
     snapshot=DATA/'fortune-before-4.3.sqlite3'
     if not snapshot.exists():storage.backup_database(DB,snapshot)

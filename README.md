@@ -1,6 +1,10 @@
-# Fortune Hub 4.5.4 — Signature Update
+# Fortune Hub 4.5.6 — Character Studio Expanded
 
-See [release notes and installation](README-4.5.4.md).
+Актуальная инструкция, миграция и ограничения: [README-4.5.6.md](README-4.5.6.md).
+
+# Fortune Hub 4.5.5 — Tailor Update
+
+See [release notes and installation](README-4.5.5.md).
 
 # Fortune Hub 4.5.3 — The Adventurer Update
 

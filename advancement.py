@@ -1,6 +1,7 @@
 """4.5: additive, opt-in RPG ledger. All mutations run in caller's SQLite transaction."""
 import hashlib,json,math,time,re,unicodedata,uuid,os
 from collections import defaultdict
+import studio
 RULE=1
 CATS=('games','anime','series')
 SLOTS=('head','body','hand','back','aura','pet','background','frame')
@@ -12,6 +13,7 @@ def norm(v):return ' '.join(unicodedata.normalize('NFKC',str(v)).casefold().spli
 def level(x):return math.isqrt(1+max(0,x)//50)
 def perfect_bonus(n):return ( (25+min(175,2*n))*min(n,10)+5)//10 if n>0 else 0
 def tables(c):
+    studio.tables(c)
     # No executescript: it would commit the caller's transaction.
     for sql in [
       'CREATE TABLE IF NOT EXISTS r45_profile(uid TEXT PRIMARY KEY, activated INTEGER NOT NULL, title TEXT NOT NULL DEFAULT \'\', settings TEXT NOT NULL DEFAULT \'{}\', loadout TEXT NOT NULL DEFAULT \'{}\', presets TEXT NOT NULL DEFAULT \'{}\', showcase TEXT NOT NULL DEFAULT \'[]\')',
@@ -103,7 +105,9 @@ def merge_entities(c,uid,target,other):
 def grant(c,uid,kind,subject,milestone,cat,xp,historical,source,occurred=None):
     # A logical event is permanent even when a canonical identity is later merged.
     if c.execute('SELECT 1 FROM r45_xp x LEFT JOIN r45_redirects d ON d.uid=x.uid AND d.old=x.subject WHERE x.uid=? AND x.kind=? AND COALESCE(d.root,x.subject)=? AND x.milestone=?',(uid,kind,subject,str(milestone))).fetchone():return 0
-    return c.execute('INSERT OR IGNORE INTO r45_xp VALUES(?,?,?,?,?,?,?,?,?,?,?)',(uid,kind,subject,str(milestone),cat,xp,int(historical),source,now(),occurred,RULE)).rowcount
+    n=c.execute('INSERT OR IGNORE INTO r45_xp VALUES(?,?,?,?,?,?,?,?,?,?,?)',(uid,kind,subject,str(milestone),cat,xp,int(historical),source,now(),occurred,RULE)).rowcount
+    if n:studio.on_grant(c,uid,kind,subject,milestone,historical)
+    return n
 
 def reconcile_wallet(c,uid):
     for historical,rate,cap in [(0,10,None),(1,50,800)]:
@@ -278,7 +282,7 @@ def view(c,uid):
         awards.append(out)
     quests=[dict(id=q[0],kind=q[1],target=q[2],reward=q[6],status=q[7],name=q[8],progress=min(q[2],quest_progress(c,uid,q))) for q in quest_rows(c,uid)]
     review=[dict(cat=ca,item=i,name=n,candidates=[{'id':k,'name':r[0] if (r:=c.execute('SELECT name FROM r45_entities WHERE uid=? AND subject=?',(uid,k)).fetchone()) else k} for k in json.loads(v)]) for ca,i,n,v in c.execute('SELECT cat,item,name,candidates FROM r45_review WHERE uid=?',(uid,))]
-    return {'active':True,'enabled':os.getenv('RPG_ENABLED','1')!='0','offers':offers(),**s,'steam_pending':steam_pending(c,uid),'level':level(s['xp']),'levels':{k:level(v) for k,v in s['paths'].items()},'title':row[0],'settings':json.loads(row[1]),'loadout':json.loads(row[2]),'presets':json.loads(row[3]),'showcase':json.loads(row[4]),'items':list(ITEMS.values()),'owned':[r[0] for r in c.execute('SELECT item FROM r45_inventory WHERE uid=?',(uid,))],'awards':awards,'quests':quests,'review':review,'history':[dict(currency=k,delta=d,at=t,reason=r) for k,d,t,r in c.execute('SELECT currency,delta,at,reason FROM r45_wallet WHERE uid=? ORDER BY at DESC,rowid DESC LIMIT 50',(uid,))]}
+    return {'active':True,'studio':studio.snapshot(c,uid,s),'enabled':os.getenv('RPG_ENABLED','1')!='0','offers':offers(),**s,'steam_pending':steam_pending(c,uid),'level':level(s['xp']),'levels':{k:level(v) for k,v in s['paths'].items()},'title':row[0],'settings':json.loads(row[1]),'loadout':json.loads(row[2]),'presets':json.loads(row[3]),'showcase':json.loads(row[4]),'items':list(ITEMS.values()),'owned':[r[0] for r in c.execute('SELECT item FROM r45_inventory WHERE uid=?',(uid,))],'awards':awards,'quests':quests,'review':review,'history':[dict(currency=k,delta=d,at=t,reason=r) for k,d,t,r in c.execute('SELECT currency,delta,at,reason FROM r45_wallet WHERE uid=? ORDER BY at DESC,rowid DESC LIMIT 50',(uid,))]}
 def action(db,uid,req):
     import storage
     c=db()
@@ -299,7 +303,9 @@ def action(db,uid,req):
         elif op!='status':
             if not p or os.getenv('RPG_ENABLED','1')=='0':raise ValueError('Сначала активируй RPG')
             owned={r[0] for r in c.execute('SELECT item FROM r45_inventory WHERE uid=?',(uid,))}; item=req.get('item')
-            if op=='buy':
+            if isinstance(op,str) and op.startswith('studio_'):
+                studio.action(c,uid,op[7:],req)
+            elif op=='buy':
                 x=ITEMS.get(item) if isinstance(item,str) else None
                 if not x or not x['price'] or x['rarity']=='mythic':raise ValueError('Предмет нельзя купить')
                 if item not in owned:
@@ -338,6 +344,18 @@ def action(db,uid,req):
                     if kind not in QUESTS:raise ValueError('Неизвестное испытание')
                     if sum(q[1]!='marathon' and q[7]=='active' for q in qs)>=3 or any(q[1]!='marathon' and q[7]=='active' and QUESTS[q[1]][0]==QUESTS[kind][0] for q in qs):raise ValueError('Уже есть активное испытание или достигнут лимит')
                     spec,target,reward,name=QUESTS[kind]
+                    # Optional title-specific Destiny quest, using canonical identity and the existing reward rule.
+                    if 'item' in req:
+                        cat=req.get('cat');expected='games' if spec in ('steam_achievement','perfect','story') else 'anime' if spec=='anime:episode' else 'series'
+                        ident=req.get('item')
+                        if cat!=expected or not isinstance(ident,str):raise ValueError('Произведение не подходит испытанию')
+                        _,state=storage.read_state(c,uid)
+                        work=next((x for x in (state or {}).get('categories',{}).get(cat,{}).get('items',[]) if x['id']==ident and not (x.get('library') or {}).get('deleted') and x.get('status')!='done'),None)
+                        if not work:raise ValueError('Произведение не найдено или завершено')
+                        if spec in ('steam_achievement','perfect') and not str((work.get('game') or {}).get('appId','')).isdigit():raise ValueError('Привяжи Steam AppID')
+                        sub=entity(c,uid,cat,work)
+                        if not sub:raise ValueError('Сначала разреши совпадение в библиотеке')
+                        subjects=[sub];name=(name+' · '+work['name'])[:180]
                 baseline=[list(r) for r in c.execute('SELECT subject,milestone FROM r45_effective WHERE uid=? AND kind=?',(uid,QUESTS[kind][0].split(':')[-1] if kind!='marathon' else 'perfect'))]
                 # New ordinary quests cannot reuse events observed before acceptance; marathon is a fixed collection goal.
                 c.execute('INSERT INTO r45_quests VALUES(?,?,?,?,?,?,?,?,?,?)',(uid,uuid.uuid4().hex,kind,target,dump(subjects),now(),dump(baseline),reward,'active',name))

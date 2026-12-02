@@ -43,6 +43,9 @@ def initialize(path):
             migrated=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='f42_users'").fetchone()
             if legacy and not migrated:
                 backup_database(path,path.parent/'fortune-before-4.2.sqlite3')
+            if c.execute("SELECT 1 FROM sqlite_master WHERE name='r45_profile'").fetchone() and not c.execute("SELECT 1 FROM sqlite_master WHERE name='r456_studio'").fetchone():
+                backup=path.parent/'fortune-before-4.5.6.sqlite3'
+                if not backup.exists():backup_database(path,backup)
             c.execute('PRAGMA journal_mode=WAL')
             c.executescript('''
             CREATE TABLE IF NOT EXISTS states(uid TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL);

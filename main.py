@@ -190,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(503, 'Mini App HTML unavailable; check index.html')
                 return
             kind = 'text/html; charset=utf-8'
-        elif path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css'):
+        elif path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css'):
             file=BASE/path[1:];compressed='gzip' in self.headers.get('Accept-Encoding','').lower()
             data=static_bytes(path[1:],file.stat().st_mtime_ns,compressed)
             kind='text/css; charset=utf-8' if path.endswith('.css') else 'text/javascript; charset=utf-8'
@@ -203,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == '/health':
             try:
                 read_page()
-                for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js','destiny.js','destiny.css','advancement.js','advancement.css'):
+                for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js','destiny.js','destiny.css','advancement.js','advancement.css','studio.css'):
                     if not (BASE/name).stat().st_size:raise ValueError(name)
                 c=db_open()
                 try:
@@ -221,8 +221,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css') and url.query in ('v=442','v=450','v=451','v=452','v=453','v=454') else 'no-store')
-        if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css'):self.send_header('Vary','Accept-Encoding')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css') and url.query in ('v=442','v=450','v=451','v=452','v=453','v=454','v=455','v=456') else 'no-store')
+        if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
@@ -294,7 +294,7 @@ def backup_loop():
 def main():
     try:
         page = read_page()
-        for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js','destiny.js','destiny.css','advancement.js','advancement.css'):
+        for name in ('app.js','app.css','foundation.js','library43.js','library43.css','anime431.js','destiny.js','destiny.css','advancement.js','advancement.css','studio.css'):
             if not (BASE/name).stat().st_size:raise ValueError(name+' is empty')
     except (OSError, ValueError) as exc:
         raise SystemExit(f'Mini App HTML missing or invalid: {HTML_PATH}: {exc}. Upload index.html next to main.py and rebuild.') from None

@@ -223,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css') and url.query in ('v=442','v=450','v=451','v=452','v=453','v=454','v=455','v=456','v=457') else 'no-store')
+        self.send_header('Cache-Control', 'private, max-age=86400' if path.startswith('/media/') else 'public, max-age=86400' if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css') and url.query in ('v=442','v=450','v=451','v=452','v=453','v=454','v=455','v=456','v=457','v=4571') else 'no-store')
         if path in ('/app.js','/app.css','/foundation.js','/library43.js','/library43.css','/anime431.js','/destiny.js','/destiny.css','/advancement.js','/advancement.css','/studio.css'):self.send_header('Vary','Accept-Encoding')
         if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Referrer-Policy','no-referrer')

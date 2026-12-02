@@ -180,7 +180,20 @@ html[data-world=end]{background:#201c2b}html[data-world=end] body{background:rad
 #csStudio .cs-sheet-filters{gap:5px}
 #csStudio .cs-sheet-filters button{flex:1 1 78px;padding:5px;min-height:44px}
 @media(max-width:760px){
- #csStudio:not([data-active=skills]):not([data-active=chronicle]) .cs-tabs{grid-template-columns:repeat(4,minmax(0,1fr))}
- #csStudio:not([data-active=skills]):not([data-active=chronicle]) .cs-tabs [data-cs="tab:skills"],#csStudio:not([data-active=skills]):not([data-active=chronicle]) .cs-tabs [data-cs="tab:chronicle"]{display:none}
  #csStudio .cs-tabs button{font-size:12px!important}
 }
+
+/* 4.5.7.1: independent achievement subpages */
+#rpg45 .r45-subnav-two{grid-template-columns:repeat(2,minmax(0,1fr))}
+#rpg45 .r45-subnav-three{grid-template-columns:repeat(3,minmax(0,1fr))}
+#rpg45 .r4571-medal-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:10px}
+#rpg45 .r4571-medal-grid .r45-node{min-width:0;width:100%;overflow-wrap:anywhere;white-space:normal;min-height:110px}
+#rpg45 .r4571-relic-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}
+#rpg45 .r4571-relic-grid article{min-width:0;border:1px solid var(--r45-line);border-radius:12px;padding:12px;background:var(--r45-panel)}
+#rpg45 .r4571-relic-grid h4{margin:6px 0}
+#rpg45 .r4571-relic-options{display:grid;gap:6px}
+#rpg45 .r4571-relic-option{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:8px;padding:8px;border:1px solid var(--r45-line);border-radius:9px;overflow-wrap:anywhere}
+#rpg45 .r4571-relic-option>span{font-size:20px;color:var(--r45-accent)}
+#rpg45 .r4571-relic-option>small{font-size:11px}
+#rpg45 .r4571-relic-option button{min-height:44px}
+@media(max-width:420px){#rpg45 .r4571-medal-grid{grid-template-columns:repeat(2,minmax(0,1fr))}#rpg45 .r4571-relic-option{grid-template-columns:20px minmax(0,1fr)}#rpg45 .r4571-relic-option>button,#rpg45 .r4571-relic-option>small{grid-column:2;justify-self:start}}

@@ -1,3 +1,19 @@
+# Fortune Hub 4.5.4 — Signature Update
+
+See [release notes and installation](README-4.5.4.md).
+
+# Fortune Hub 4.5.3 — The Adventurer Update
+
+See [release notes and installation](README-4.5.3.md).
+
+# Fortune Hub 4.5.2 — Atelier Update
+
+See [README-4.5.2.md](README-4.5.2.md) for the visual changes, testing and deployment instructions.
+
+# Fortune Hub 4.5.1 — Forge Update
+
+Визуальный патч гардероба и персонажа. См. [README-4.5.1.md](README-4.5.1.md). Все данные, цены и протокол 450 сохранены.
+
 # Fortune Hub 4.5 — Advancement Update
 
 **Current release:** [README-4.5.md](README-4.5.md) · [Test report](RELEASE-4.5-TESTS.md).

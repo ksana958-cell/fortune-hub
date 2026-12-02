@@ -213,7 +213,7 @@ def stats(c,uid):
     counts={}
     for cat,kind,n in c.execute('SELECT cat,kind,COUNT(*) FROM r45_effective WHERE uid=? GROUP BY cat,kind',(uid,)):counts[cat+':'+kind]=n
     return {'xp':sum(paths.values()),'paths':paths,'counts':counts,'FC':balance(c,uid,'FC'),'QM':balance(c,uid,'QM'),'debt':max(0,-wallet_net(c,uid,'FC')),'historical_xp':c.execute('SELECT COALESCE(SUM(xp),0) FROM r45_effective WHERE uid=? AND historical=1',(uid,)).fetchone()[0]}
-from rpg_content import ITEMS,AWARDS,QUESTS
+from rpg_content import ITEMS,AWARDS,QUESTS,award_condition
 
 def metric(st,a):
     if a['metric']=='all:level':return level(st['xp'])
@@ -276,7 +276,7 @@ def view(c,uid):
     awarded={a:{'at':t,'historical':bool(h)} for a,t,h in c.execute('SELECT award,at,historical FROM r45_awards WHERE uid=?',(uid,))}
     awards=[]
     for a in AWARDS:
-        val=metric(s,a);out={**a,'progress':val,'earned':a['id'] in awarded}
+        val=metric(s,a);condition,hint=award_condition(a);out={**a,'progress':val,'earned':a['id'] in awarded,'condition':condition,'hint':hint}
         if out['earned']:out.update(awarded[a['id']]);out['needs_review']=val<a['target']
         elif a['hidden']:out.update(name='Скрытое достижение',target=None,progress=None)
         awards.append(out)

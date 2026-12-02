@@ -1,3 +1,7 @@
+# Fortune Hub 4.5.7.2 — Medal Guide
+
+[Описание обновления и установка](README-4.5.7.2.md).
+
 # Fortune Hub 4.5.7.1 — Navigation Fix
 
 Актуальное исправление навигации и установка: [README-4.5.7.1.md](README-4.5.7.1.md).
